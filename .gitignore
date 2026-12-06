@@ -1,0 +1,12 @@
+# Python environment and bytecode
+.venv/
+__pycache__/
+*.pyc
+
+# PyInstaller build tree and its output
+build/
+dist/
+
+# Freebuff project state and pasted screenshots
+.freebuff/
+.cloud-attachments/
