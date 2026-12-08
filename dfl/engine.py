@@ -331,6 +331,33 @@ def foreground_app() -> str:
         return "unknown"
 
 
+def game_in_front() -> str:
+    """The application in front, when starting a run for it makes sense.
+
+    Nothing is being captured yet when this is asked - the app is idle between
+    games, or waiting for the first one after launch - so there are no frames to
+    judge by. This is the cheap half of the loop's own retarget test: a real
+    top-level window of another process, not this program, not Steam's UI, and
+    not one of the shell's, a browser's or Notepad's classes. Whatever it lets
+    through is confirmed by the run itself, which follows frames and drops a
+    window that turns out not to be playing.
+
+    A browser is refused here even when it fills the screen, though a video in
+    one is the case the loop does handle: starting a run for it would end as
+    soon as its frames said no, and this would offer it again two seconds later.
+    """
+    front = foreground_app().lower()
+    if not front or front == "unknown" or front.startswith("pid "):
+        return ""
+    if front in _self_names() or front in _NOT_GAME_APPS:
+        return ""
+    window_class, _fills_screen = foreground_window_info()
+    if window_class.startswith(_NOT_GAME_CLASSES):
+        return ""
+    stack = window_processes(limit=12)
+    return next((name for name in stack if name.lower() == front), "")
+
+
 def foreground_window_info() -> tuple[str, bool]:
     """The window in front: its class, and whether it fills its whole monitor.
 

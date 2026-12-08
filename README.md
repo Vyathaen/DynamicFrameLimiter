@@ -104,6 +104,11 @@ when a run starts, and any log you asked for.
 
 - **Start DFL** — press it, then switch to your game. The app waits a
   few seconds so you can get back into the game, then begins.
+
+  With **Start the cap when the app opens** ticked — it is on by default — there
+  is nothing to press: the cap begins at launch, and begins again by itself for
+  the next game you open after closing one. The button is then only ever used to
+  stop it, and a stop is respected until you press Start again.
 - **Stop** — press it again, or use the hotkey. Your driver settings are put
   back the way they were when you started.
 - **Display Hz** — your monitor's rate. The cap aims a few percent under it, and

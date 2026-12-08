@@ -53,7 +53,8 @@ from .adlx_chill import (
 )
 from .controller import (AdaptiveConfig, AdaptiveController, apply_env_target,
                          opening_cap)
-from .engine import TRIPWIRE_PERCENT, FrameLoop, WindowEvent, resolve_process
+from .engine import (TRIPWIRE_PERCENT, FrameLoop, WindowEvent, game_in_front,
+                     resolve_process)
 from .frametrace import FrameTrace
 from .hotkey import Hotkey, is_elevated
 from .recorder import SessionRecorder
@@ -105,6 +106,10 @@ BEEP_START = ((660, 140), (990, 170))
 BEEP_END = ((990, 150), (780, 150), (560, 230))
 
 POLL_MS = 500
+# How often an idle window looks for a game to start the cap for. Two seconds is
+# soon enough that the cap is there before the first seconds of play are gone,
+# and slow enough that the poll costs nothing worth counting.
+GAME_WATCH_S = 2.0
 # Lines the log box asks for, and lines it keeps. The box grows with the window
 # and the buffer holds a session's worth: six kept entries was all a resize could
 # ever show, and the older ones were gone rather than scrolled away (2026-12-07).
@@ -460,6 +465,9 @@ class App(tk.Tk):
         # Set when the cap was asked for at launch: the game may not be running
         # yet, so a failed start waits and tries again instead of giving up.
         self._auto_start = False
+        # When the idle watch last looked, so it polls at GAME_WATCH_S instead of
+        # on every tick.
+        self._last_game_watch = float("-inf")
         self._auto_retry_pending = False
         # The booked retry, so a stop can cancel it instead of letting it fire.
         self._retry_after: str | None = None
@@ -1678,6 +1686,14 @@ class App(tk.Tk):
             else:
                 self._log_line("registered to start with Windows" if wanted
                                else "removed from the Windows start-up list")
+        if key == "start_cap":
+            # Ticking it is the same request as launching with it ticked: the cap
+            # begins now rather than at the next launch, and the watch that finds
+            # the next game is armed. Unticking it ends that watch but never
+            # stops a cap already running - the button is what stops one.
+            self._auto_start = bool(wanted)
+            if wanted:
+                self.after(1500, self._toggle_if_ready)
         if key in ("start_in_tray", "minimise_to_tray", "close_to_tray") and wanted:
             self._ensure_tray()
 
@@ -1993,6 +2009,35 @@ class App(tk.Tk):
     def _toggle_if_ready(self) -> None:
         if self.cap is None or self.running or self._starting or self._recording:
             return
+        self._toggle(auto=True)
+
+    def _watch_for_game(self) -> None:
+        """Begin the cap for a game that appears while nothing is running.
+
+        The launch-time start was one attempt and one only: a run that ended -
+        the game closed, the loop stopped itself - left the window at Start DFL,
+        and the next game launched into a machine that was no longer being
+        capped, with nothing on screen to say so. A player who asked for the cap
+        asked for it for every game, so the window in front is looked at every
+        couple of seconds instead and a run begins when one appears that could
+        be a game.
+
+        A stop by hand ends this: ``_auto_start`` is that request, and a click on
+        the button is a player saying the cap is no longer wanted. Nothing here
+        touches a run in progress - the loop follows a new game by itself.
+        """
+        if not self._auto_start or self._recording or self._closing:
+            return
+        if self.running or self._starting or self._auto_retry_pending:
+            return
+        now = time.monotonic()
+        if now - self._last_game_watch < GAME_WATCH_S:
+            return
+        self._last_game_watch = now
+        game = game_in_front()
+        if not game:
+            return
+        self._log_line(f"{game} in front: starting the cap")
         self._toggle(auto=True)
 
     def _ensure_tray(self) -> bool:
@@ -2953,6 +2998,9 @@ class App(tk.Tk):
         if self._closing and not self._recording and time.monotonic() > self._close_deadline:
             self._close_now()
             return
+        # Last: it starts a run, which the rest of this tick must not see as
+        # already done.
+        self._watch_for_game()
         self.after(POLL_MS, self._tick)
 
     # -- misc -------------------------------------------------------------

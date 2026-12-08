@@ -12,6 +12,10 @@ while it was being built).
   than a hook: the rate is steered from per-frame GPU busy time, so it moves with
   the scene instead of sitting at one number, and changing it does not hitch the
   game.
+- **Runs without being asked**: the cap begins when the app opens and begins
+  again by itself for the next game opened after one closes, so closing a game
+  and launching another never needs the button. Stop is the one click that
+  means stop.
 - **A panel ceiling**: the cap aims a few percent under your monitor's refresh
   rate, so no frames are spent on pictures the panel cannot show. Frame
   generation halves that ceiling again.

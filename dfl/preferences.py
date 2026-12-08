@@ -30,8 +30,10 @@ STARTUP_KEYS = ("with_windows", "start_cap", "start_in_tray",
 DEFAULT_STARTUP = {
     # Register this app in HKCU's Run key when Windows starts.
     "with_windows": False,
-    # Begin DFL as soon as the window opens.
-    "start_cap": False,
+    # Begin DFL as soon as the window opens. On by default: the app exists to
+    # hold the cap all the time, and a launch that waited to be told was the one
+    # thing that made it not set-and-forget. Untick it to start each run by hand.
+    "start_cap": True,
     # Open straight to the tray instead of showing the window.
     "start_in_tray": False,
     # Minimising sends the window to the tray instead of the taskbar.
