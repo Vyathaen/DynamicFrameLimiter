@@ -182,6 +182,14 @@ def stage(release: Release, zip_path: Path, root: Path | None = None) -> Path:
     return folder
 
 
+def _log_spawn(log: Path, note: str) -> None:
+    try:
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(f"{note}\n")
+    except OSError:
+        pass
+
+
 def exe_name() -> str:
     return Path(sys.executable).name if getattr(sys, "frozen", False) \
         else "DynamicFrameLimiter.exe"
@@ -198,6 +206,16 @@ def script_path(version: str) -> Path:
     return Path(os.environ.get("TEMP", ".")) / f"dfl-update-{version}.cmd"
 
 
+def script_log(version: str) -> Path:
+    """The script's own progress log, next to it in TEMP."""
+    return script_path(version).with_suffix(".log")
+
+
+def alive_path(version: str) -> Path:
+    """Written by the script as its first act, so the app knows it really started."""
+    return script_path(version).with_suffix(".alive")
+
+
 def install_script(root: Path, staged: Path, exe: str, version: str) -> str:
     """The command script that swaps the build once nothing is running.
 
@@ -208,14 +226,18 @@ def install_script(root: Path, staged: Path, exe: str, version: str) -> str:
     goes back and the app starts from it - an update that half-applied would
     otherwise leave nothing to run.
 
-    Three details are not style. Every Windows tool is called by full path: a
-    machine with Git for Windows or MSYS on PATH answers ``find`` with its own,
-    and the wait loop then compares against the wrong program's error codes. The
-    pause is ``ping`` rather than ``timeout``, which refuses to run without a
-    console - and this script is started detached, so it has none. And the script
-    does not delete itself at the end: a batch file that deletes its own file
-    stops being readable by cmd, which fails the rest of the run. Stale copies are
-    cleaned up by the next update instead.
+    The wait is the part that had to be measured rather than guessed. This script
+    is started detached, with no console, and the obvious checks do not survive
+    that: ``find``, reading from a pipe or a redirect, hangs forever on the
+    invalid stdin handle it inherits, and ``tasklist`` writes nothing at all - a
+    scratch run of the real thing stopped dead at exactly that line. One
+    PowerShell call does the waiting instead, because it is the one tool here
+    that behaves the same with and without a console, and it caps its own wait
+    rather than trusting the app to exit.
+
+    The script also does not delete itself at the end: a batch file that deletes
+    its own file stops being readable by cmd, which fails the rest of the run.
+    Stale copies are cleaned up by the next update instead.
     """
     return "\r\n".join([
         "@echo off",
@@ -224,50 +246,117 @@ def install_script(root: Path, staged: Path, exe: str, version: str) -> str:
         f'set "STAGE={staged}"',
         f'set "EXE={exe}"',
         'set "SYS=%SystemRoot%\\System32"',
-        "set /a tries=0",
-        ":wait",
-        '"%SYS%\\tasklist.exe" /FI "IMAGENAME eq %EXE%" 2>nul '
-        '| "%SYS%\\find.exe" /I "%EXE%" >nul',
-        "if errorlevel 1 goto swap",
-        "set /a tries+=1",
-        "if %tries% GEQ 120 goto giveup",
-        '"%SYS%\\ping.exe" -n 2 127.0.0.1 >nul 2>&1',
-        "goto wait",
+        'set "PS=%SYS%\\WindowsPowerShell\\v1.0\\powershell.exe"',
+        # A frozen onefile build hands its private variables to every child, and
+        # since PyInstaller 6.22 they decide what a new build thinks it is. The
+        # new exe sits at the same path as the old one, so it would read them as
+        # "I am the child of that app", look for the old parent, find it gone,
+        # and stop with "invalid originating onefile parent process". Clearing
+        # them makes the new build start as a fresh top-level app.
+        'for %%v in (_PYI_APPLICATION_HOME_DIR _PYI_ARCHIVE_FILE '
+        "_PYI_PARENT_PROCESS_LEVEL _PYI_SPLASH_IPC _PYI_LINUX_PROCESS_NAME) "
+        'do set "%%v="',
+        # The log is the only record a windowed app can leave of a swap that ran
+        # without anybody watching, and the handshake file is what lets the app
+        # know the script is really running before it closes itself.
+        'set "LOG=%~dpn0.log"',
+        'echo [%TIME%] script started >> "%LOG%"',
+        f'echo started > "{alive_path(version)}"',
+        'echo [%TIME%] waiting for the app to exit >> "%LOG%"',
+        f'"%PS%" -NoProfile -NonInteractive -Command "$n=0; while '
+        f"((Get-Process -Name '{Path(exe).stem}' -ErrorAction SilentlyContinue) "
+        f'-and ($n -lt 240)) {{ Start-Sleep -Milliseconds 500; $n++ }}"',
+        'echo [%TIME%] wait finished >> "%LOG%"',
         ":swap",
+        'echo [%TIME%] swapping >> "%LOG%"',
         'move /Y "%TARGET%\\%EXE%" "%TARGET%\\%EXE%.old" >nul 2>&1',
+        'echo [%TIME%] move errorlevel=%errorlevel% >> "%LOG%"',
         '"%SYS%\\xcopy.exe" /Y /E /Q "%STAGE%\\*" "%TARGET%\\" >nul',
+        'echo [%TIME%] xcopy errorlevel=%errorlevel% >> "%LOG%"',
         "if errorlevel 1 goto restore",
+        f'echo swapped \"%EXE%\" > "{alive_path(version)}"',
         'start "" "%TARGET%\\%EXE%"',
+        'echo [%TIME%] new build started >> "%LOG%"',
+        # The script stays after starting the new build instead of vanishing at
+        # once. A real run showed why: the frozen build's bootloader is the
+        # parent of the app process, and the app refuses to start with "invalid
+        # originating onefile parent process" if that parent is gone. Under a
+        # job object the helper's exit kills the bootloader, so the helper
+        # outlives the check, and it records whether the app came up.
+        f'"%PS%" -NoProfile -NonInteractive -Command "Start-Sleep -Seconds 12"',
+        f'"%PS%" -NoProfile -NonInteractive -Command "Add-Content -LiteralPath '
+        f"'{script_log(version)}' -Value ('[after 12s] running=' + "
+        f"[bool](Get-Process -Name '{Path(exe).stem}' -ErrorAction "
+        f'SilentlyContinue))"',
         'del "%TARGET%\\%EXE%.old" >nul 2>&1',
+        # The unpacked copy has done its work. Its folder is about 30 MB, and one
+        # per release would pile up in the app's data folder, so every version
+        # folder under updates/ goes, not just the one that was installed. The
+        # parent is checked by name first: a sweep that walked a path it did not
+        # expect could delete something that is not a download.
+        'for %%d in ("%STAGE%\\..") do set "UPDATES=%%~fd"',
+        'for %%d in ("%UPDATES%") do set "UPDATESNAME=%%~nxd"',
+        'if /I not "%UPDATESNAME%"=="updates" goto keepstage',
+        'for /d %%d in ("%UPDATES%\\*") do rmdir /S /Q "%%d" >nul 2>&1',
+        'goto cleaned',
+        ":keepstage",
+        'rmdir /S /Q "%STAGE%" >nul 2>&1',
+        ":cleaned",
         "exit /b 0",
         ":restore",
         'move /Y "%TARGET%\\%EXE%.old" "%TARGET%\\%EXE%" >nul 2>&1',
-        ":giveup",
+        'echo [%TIME%] restore errorlevel=%errorlevel% >> "%LOG%"',
         "exit /b 1",
         "",
-    ]).replace("\n", "\r\n")
+    ])
 
 
 def apply_on_exit(root: Path, staged: Path, version: str) -> Path:
-    """Write the script and start it detached, so it survives this process."""
+    """Write the script, start it, and wait until it proves it is running.
+
+    Starting it is not enough to know it will do the work. A process started by
+    another on Windows inherits that process's job object, and a launcher that
+    uses a kill-on-close job takes the whole tree down when the app exits - the
+    script then dies mid-run, and the app has already closed, so nothing updates
+    and nothing says why. So the script writes a file as its first act and the
+    swap is a second write to the same file; this returns only after the first
+    one appears, and the app stays up when it does not.
+
+    CREATE_BREAKAWAY_FROM_JOB is what parts the two, and a job must permit it;
+    where it does not, the child is still started and the wait decides.
+    """
     script = script_path(version)
+    marker = alive_path(version)
     # A script from an earlier update has done its job or given up; the version
     # in the name is what makes it safe to clear them all.
-    for stale in script.parent.glob("dfl-update-*.cmd"):
+    for stale in script.parent.glob("dfl-update-*"):
         try:
             stale.unlink()
         except OSError:
             pass
     script.write_text(install_script(root, staged, exe_name(), version),
                       encoding="utf-8", newline="")
-    flags = 0
-    if os.name == "nt":
-        # DETACHED_PROCESS: no console window, and not killed with the parent.
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | \
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen(["cmd", "/c", str(script)], close_fds=True,
-                     creationflags=flags, cwd=str(root))
-    return script
+    command = ["cmd", "/c", str(script)]
+    base = getattr(subprocess, "DETACHED_PROCESS", 0) | \
+        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    log = script.with_suffix(".log")
+    try:
+        subprocess.Popen(command, close_fds=True, cwd=str(root),
+                         creationflags=base | breakaway)
+        _log_spawn(log, "spawned with breakaway")
+    except OSError as exc:
+        # The job this process sits in does not allow breakaway; start it inside
+        # it and let the marker decide.
+        subprocess.Popen(command, close_fds=True, cwd=str(root),
+                         creationflags=base)
+        _log_spawn(log, f"breakaway refused ({exc}), spawned inside the job")
+    deadline = time.monotonic() + 4.0
+    while time.monotonic() < deadline:
+        if marker.exists():
+            return script
+        time.sleep(0.1)
+    raise OSError("the update helper did not start; nothing was changed")
 
 
 def check_and_stage(current: str, timeout: float = TIMEOUT_S) -> Path | None:

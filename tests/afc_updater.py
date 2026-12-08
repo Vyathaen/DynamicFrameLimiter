@@ -138,22 +138,32 @@ with tempfile.TemporaryDirectory() as tmp:
 # -- the swap script ------------------------------------------------------
 text = updater.install_script(Path(r"C:\Program Files\DFL"), Path(r"C:\Temp\stage"),
                               "DynamicFrameLimiter.exe", "0.2.1")
-assert ":wait" in text and text.count("goto swap") == 1, \
-    "the swap has to wait for the app's processes to go"
-assert "tasklist" in text, "waiting means asking Windows, not sleeping a fixed time"
-assert '%SYS%\\tasklist.exe' in text and '%SYS%\\find.exe' in text, \
-    "every Windows tool is called by full path: a Git or MSYS install on PATH " \
-    "answers find with its own, and the wait then reads the wrong error code"
-assert "ping.exe" in text, "the pause is ping, not timeout, which needs a console"
-assert "timeout" not in text, "a detached script has no console for timeout to read"
+assert "Get-Process" in text and "WindowsPowerShell" in text, \
+    "the wait is one PowerShell call: run detached with no console, find " \
+    "hangs on the invalid stdin it inherits and tasklist writes nothing"
+assert "find.exe" not in text and "tasklist" not in text, \
+    "neither of those survives being started without a console"
+assert "ping.exe" not in text and "timeout" not in text, \
+    "no other console tool is trusted to behave without one"
+assert "\r\r\n" not in text, \
+    "one carriage return per line: cmd reads a stray CR as part of the line"
 assert "%EXE%.old" in text and ":restore" in text, \
     "the old exe is kept until the copy has worked, or a failed copy leaves nothing to run"
 assert 'start "" "%TARGET%\\%EXE%"' in text, "the new build is started after the swap"
 assert '%SYS%\\xcopy.exe' in text, "the whole portable folder goes across, not just the exe"
+assert "_PYI_PARENT_PROCESS_LEVEL" in text, \
+    "the frozen build's private variables are cleared, or the new build reads " \
+    "them, looks for the old app as its parent, and refuses to start"
+assert 'for /d %%d in ("%UPDATES%\\*") do rmdir /S /Q "%%d"' in text, \
+    "every version folder under updates goes, not just the one installed, or " \
+    "about 30 MB stays behind for each release"
+assert 'if /I not "%UPDATESNAME%"=="updates" goto keepstage' in text, \
+    "the sweep runs only inside the updates folder"
 assert 'del "%~f0"' not in text, \
     "a batch file that deletes itself stops being readable by cmd mid-run"
 assert 'set "TARGET=C:\\Program Files\\DFL"' in text, "a path with spaces has to be quoted"
-assert "GEQ 120" in text, "a swap that cannot run has to give up rather than wait forever"
+assert "-lt 240" in text, \
+    "the wait caps itself rather than trusting the app to exit"
 assert text.startswith("@echo off")
 
 # -- and the whole check never raises -------------------------------------

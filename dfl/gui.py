@@ -1750,6 +1750,11 @@ class App(tk.Tk):
         if self.running or self._recording:
             self._log_line("it installs when the app closes")
             return
+        # Close only once the helper has proved it is running. Closing first was
+        # the bug the scratch run found: when the helper could not start, the app
+        # went away and left the update staged and unapplied.
+        if not self._install_update():
+            return
         self._quitting = True
         self._on_close()
 
