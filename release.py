@@ -219,11 +219,25 @@ def self_test() -> None:
                              r"%TEMP%\dfl-self-test.txt"))
 
 
+def pyinstaller() -> list[str]:
+    """How to run PyInstaller here: this checkout's venv, or this interpreter.
+
+    The venv is what a release is built with on the machine that owns the
+    project. A CI runner has no .venv and installs PyInstaller into the
+    interpreter running this script, where `-m PyInstaller` is the same build -
+    the executable path simply would not exist there, which is what the tag job
+    failed on for its first four runs.
+    """
+    if PYINSTALLER.is_file():
+        return [str(PYINSTALLER)]
+    return [sys.executable, "-m", "PyInstaller"]
+
+
 def build() -> None:
     if not SPEC.exists():
         raise SystemExit(die(f"no build spec at {SPEC.relative_to(ROOT)}"))
     say(f"building {__version__} with PyInstaller")
-    result = subprocess.run([str(PYINSTALLER), str(SPEC),
+    result = subprocess.run([*pyinstaller(), str(SPEC),
                              "--distpath", str(RELEASE),
                              "--workpath", str(BUILD), "--noconfirm"])
     if result.returncode != 0:
