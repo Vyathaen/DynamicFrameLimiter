@@ -42,12 +42,33 @@ fake("WardogsClient-Win64-Shipping.exe",
      stack=["WardogsClient-Win64-Shipping.exe"], fills=True)
 assert engine.game_in_front() == "WardogsClient-Win64-Shipping.exe"
 
-fake("explorer.exe", window_class="progman", stack=["explorer.exe"])
-assert engine.game_in_front() == "", "the desktop is not a game"
+fake("explorer.exe", window_class="progman", stack=["explorer.exe"],
+     fills=True)
+assert engine.game_in_front() == "", \
+    "the desktop fills the monitor, and is still not a game"
+
+fake("explorer.exe", window_class="CabinetWClass", stack=["explorer.exe"],
+     fills=True)
+assert engine.game_in_front() == "", "a full-screen folder window is the shell"
+
+# The exception the loop's own retarget test makes: filling the monitor is enough
+# on its own, because a UWP or Game Pass title is behind ApplicationFrameWindow.
+fake("game.exe", window_class="ApplicationFrameWindow", stack=["game.exe"],
+     fills=True)
+assert engine.game_in_front() == "game.exe", \
+    "a full-screen UWP title has to start a run"
+
+fake("game.exe", window_class="ApplicationFrameWindow", stack=["game.exe"])
+assert engine.game_in_front() == "", \
+    "windowed, ApplicationFrameWindow has nothing to speak for it"
 
 fake("chrome.exe", window_class="chrome_widgetwin_1", stack=["chrome.exe"],
      fills=True)
-assert engine.game_in_front() == "", "a browser is not started for"
+assert engine.game_in_front() == "chrome.exe", \
+    "full screen is enough for the loop, so it is enough here"
+
+fake("chrome.exe", window_class="chrome_widgetwin_1", stack=["chrome.exe"])
+assert engine.game_in_front() == "", "a browser window is not started for"
 
 fake("steam.exe", window_class="vgui.popup", stack=["steam.exe"])
 assert engine.game_in_front() == "", "Steam is not a game"

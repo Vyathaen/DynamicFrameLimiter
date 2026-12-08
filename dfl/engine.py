@@ -182,12 +182,21 @@ SELF_LIMITED_WINDOWS = 5
 # shell), one covers Firefox, and the rest are Windows' own shell furniture and a
 # console. Games do not come in these classes; a browser or an Electron app does
 # not come in any other.
-_NOT_GAME_CLASSES = (
-    "chrome_widgetwin", "mozilla", "applicationframe", "windows.ui.core",
+# The shell's own windows: the desktop, its taskbar, its thumbnails, its folder
+# windows and a console. A size test says nothing about these - the desktop fills
+# the monitor by definition - so anything looking for a game refuses them at any
+# size, full screen included.
+_SHELL_CLASSES = (
     "progman", "workerw", "shell_traywnd", "shell_secondarytraywnd",
     "dv2controlhost", "tasklistthumbnailwnd", "consolewindowclass",
-    "cascadia_hosting_window_class", "cabinetwclass", "notepad",
+    "cascadia_hosting_window_class", "cabinetwclass",
 )
+
+# Applications that are never the game *while they are a window*. A browser, an
+# editor or the UWP host fills the monitor when it is presenting something, which
+# is the loop's own exception, so these are refused only when they do not.
+_NOT_GAME_CLASSES = ("chrome_widgetwin", "mozilla", "applicationframe",
+                     "windows.ui.core", "notepad") + _SHELL_CLASSES
 
 # Executables that are never the game, whatever window they put up. Steam's UI
 # renders through SDL, as games do, so neither its class nor its frame rate says
@@ -351,8 +360,19 @@ def game_in_front() -> str:
         return ""
     if front in _self_names() or front in _NOT_GAME_APPS:
         return ""
-    window_class, _fills_screen = foreground_window_info()
-    if window_class.startswith(_NOT_GAME_CLASSES):
+    window_class, fills_screen = foreground_window_info()
+    # The callers above hand back a lowercased class, but this is the one place
+    # the answer decides whether the driver is written to, so it does not rely
+    # on that.
+    window_class = window_class.lower()
+    if window_class.startswith(_SHELL_CLASSES):
+        return ""
+    # Filling the monitor is enough on its own, which is the exception the loop's
+    # retarget test makes: a Game Pass or UWP title runs behind a window class
+    # that is never a game as a window, and refusing it here meant it could never
+    # start a run. Windowed - no frames to speak for it, which is what the loop
+    # waits for before following a window - a browser is still not started for.
+    if not fills_screen and window_class.startswith(_NOT_GAME_CLASSES):
         return ""
     stack = window_processes(limit=12)
     return next((name for name in stack if name.lower() == front), "")
