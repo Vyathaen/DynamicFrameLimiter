@@ -3,6 +3,29 @@
 Every version, newest first. The notes on each GitHub release are an excerpt of
 this file.
 
+## 0.3.1
+
+The update 0.3.0 shipped could replace the files and then leave an error box
+where the app should be. This version fixes that, and the reasons behind it.
+
+- **The new build starts.** A frozen build inherits the private variables of the
+  app it replaces, finds the new exe at the same path, and stops with "invalid
+  originating onefile parent process". The update clears them, so the restarted
+  app comes up instead of an error box.
+- **The app closes only when the helper is really running.** The helper writes a
+  handshake file as its first act, and the app waits for it; a helper that never
+  starts leaves the app open with a message instead of closing into nothing.
+- **The wait works without a console.** `find` hung forever on the stdin that a
+  detached script inherits, and `tasklist` wrote nothing at all; one PowerShell
+  wait replaces both, capped at four minutes.
+- **A failed restart is visible.** The helper stays twelve seconds past the
+  start and writes `running=True` or `running=False` into its log next to the
+  step times, so a swap that did not come up can be read afterwards.
+- **One carriage return per line.** A second conversion ended every line
+  `\r\r\n`; cmd read the stray one as part of the line.
+- **Nothing piles up.** The downloaded copy is removed once the swap has
+  worked, and every version folder under `updates\` goes with it.
+
 ## 0.3.0
 
 - **Updates itself.** At startup the app asks the release page whether a newer
