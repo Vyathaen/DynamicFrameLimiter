@@ -283,3 +283,9 @@ read, not so that it can be reused elsewhere. The full text ships as `LICENSE`.
 distributed under the MIT licence. The full licence text ships in
 `LICENSE-PresentMon.txt`. It is started by the app, only while frames are being
 measured, and it is stopped again afterwards.
+
+The AMD build bundles AMD's ADLX Python binding (`ADLX.pyd`) unmodified, in
+object code form, under the ADLX SDK License Agreement. The NVIDIA build uses the
+`nvapi64.dll` that the driver already installs and bundles none of it. Both
+companies' names and logos are their trademarks; neither has endorsed this
+program. `LICENSE` sets out the terms that binding is distributed under.

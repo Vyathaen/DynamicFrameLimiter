@@ -15,15 +15,42 @@ the permission granted here:
   under this name or any other.
 * The source is published so that what the program does can be read and checked.
   Being able to read it grants no right to reuse it in another project.
+* You may not reverse engineer, decompile or disassemble the compiled build,
+  except where that restriction cannot lawfully be excluded.
+* You may not duplicate or transfer the program, except for a reasonable backup
+  copy of a build you downloaded.
+* You must comply with all applicable export control and import laws and
+  regulations.
 
 The program is provided "as is", without warranty of any kind, express or
 implied, including but not limited to the warranties of merchantability, fitness
 for a particular purpose and non-infringement. In no event shall the author be
 liable for any claim, damages or other liability arising from the use of the
-program.
+program, and this applies even if the author has been advised of the possibility
+of such damage.
 
 It changes settings in your graphics driver, and it does so on purpose: read the
 README before running it.
 
-Third-party components keep their own licences. PresentMon is Intel's, under the
-MIT licence; its text ships beside this file as LICENSE-PresentMon.txt.
+Third-party components keep their own licences.
+
+`PresentMon-2.6.1-x64.exe` is Intel's, under the MIT licence; its text ships
+beside this file as LICENSE-PresentMon.txt.
+
+The build bundles AMD's ADLX Python binding (`ADLX.pyd`), unmodified and in
+object code form only, and its use is subject to the ADLX SDK License Agreement
+(https://github.com/GPUOpen-LibrariesAndSDKs/ADLX). That agreement allows the
+binding to be distributed only under an end user licence containing certain
+terms, which this one does: the program and the binding may not be duplicated or
+transferred except as a backup, may not be redistributed, may not be reverse
+engineered, and come with the disclaimer and limitation of liability above; you
+must comply with export control law; the program, including that binding, is
+under a restricted licence and may be used only for its purpose - steering the
+frame cap of games you play on your own machine; Advanced Micro Devices, Inc. is
+a third-party beneficiary of this licence; and this licence applies to the
+program as originally distributed and to every update installed afterwards.
+
+AMD, the AMD Arrow logo, Radeon and combinations of them are trademarks or
+registered trademarks of Advanced Micro Devices, Inc. Microsoft, Windows and
+DirectX are trademarks of Microsoft Corporation. Neither company has endorsed
+this program.
