@@ -3,9 +3,16 @@
 __pycache__/
 *.pyc
 
-# PyInstaller build tree and its output
-build/
+# PyInstaller build tree and its output. Ignored per entry rather than as a
+# folder, because a file inside an excluded folder cannot be re-included.
+build/*
+!build/make_icon.py
 dist/
+
+# The staged release and the pinned PresentMon cached for it
+release/
+vendor/
+*FrameLimiter-*-win64.zip
 
 # Freebuff project state and pasted screenshots
 .freebuff/
