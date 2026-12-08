@@ -374,14 +374,25 @@ def write_update_manifest(portable: Path) -> Path:
 
 def main(argv: list[str]) -> int:
     wanted = set(argv)
-    if wanted - {"--zip", "--no-build", "--installer"}:
-        return die("usage: python release.py [--zip] [--no-build] [--installer]")
+    allowed = {"--zip", "--no-build", "--installer", "--skip-self-test"}
+    if wanted - allowed:
+        return die("usage: python release.py [--zip] [--no-build] [--installer] "
+                   "[--skip-self-test]")
     setup: Path | None = None
     target: Path | None = None
     try:
         # Before stage(), not inside it: a failing self-test must leave the
         # release/ folder it would have wiped exactly as it is.
-        self_test()
+        if "--skip-self-test" in wanted:
+            # A CI runner has no GPU and no display, so the window self-test - which
+            # builds the real panel and reads the driver through ADLX - cannot pass
+            # there, and says nothing about the build when it doesn't. The tag job
+            # exists to prove the source compiles and packages; a release cut on a
+            # real machine still goes through the self-test, because there it means
+            # something.
+            say("self-test skipped (--skip-self-test): no GPU or display here")
+        else:
+            self_test()
         stage(rebuild="--no-build" not in wanted)
         if "--installer" in wanted:
             setup = build_installer()

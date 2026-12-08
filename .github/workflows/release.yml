@@ -54,8 +54,14 @@ jobs:
       # The same command a local build runs, so the two produce the same three
       # files. It also fetches the pinned PresentMon into vendor/ and refuses a
       # download whose sha256 is not the one in release.py.
+      #
+      # The window self-test is skipped here, and only here. It builds the real
+      # panel and reads the driver through ADLX; a hosted runner has neither a GPU
+      # nor a display, so it fails on every tag for a reason that has nothing to do
+      # with the commit. What this job is for is that the tagged source compiles,
+      # packages and wraps - and for that the self-test adds nothing.
       - name: Build, package and wrap in the installer
-        run: python release.py --zip --installer
+        run: python release.py --zip --installer --skip-self-test
 
       - name: Report what was built
         shell: bash
