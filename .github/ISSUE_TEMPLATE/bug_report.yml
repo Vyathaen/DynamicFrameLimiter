@@ -1,0 +1,58 @@
+name: Bug report
+description: Something went wrong with the cap, the frame capture or the window.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The quickest report to answer is the app's own: tick **Enable logging**
+        in the Adaptive control panel, reproduce the problem, then press
+        **Report a bug** and attach the zip it writes below. It holds the
+        session log, the frame trace and the facts about your system, and
+        without it most reports come down to guessing.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What the app did, and what you expected it to do instead.
+      placeholder: The cap sat at 60 FPS in a game that runs at 140, and the log said...
+    validations:
+      required: true
+
+  - type: textarea
+    id: report
+    attributes:
+      label: Report zip
+      description: Drag the zip that Report a bug wrote into this box.
+      placeholder: DFL-report-20261206-2130.zip
+
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: Which game, and DX11, DX12 or Vulkan if you know.
+      placeholder: Cyberpunk 2077, DX12
+
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+      description: For example "RX 7800 XT, Adrenalin 25.5.1" or "RTX 4070, 576.80".
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: The zip name carries it, for example 0.2.0.
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Panel rate, whether the cap was running, when it started, what changed.

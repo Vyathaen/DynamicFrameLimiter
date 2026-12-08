@@ -1,0 +1,83 @@
+name: Release build
+
+# Built from the tag, not from somebody's laptop: the release notes say the
+# binary came from the source at vX.Y.Z, and this is what makes that true. A
+# manual run builds the same three files without publishing anything, which is
+# how to find out whether a change breaks the build before tagging it.
+#
+# Nothing here uploads to a release. The artefacts are downloaded, checked
+# against the hashes in the notes, and attached by hand.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # Machine-wide, which is one of the three places release.py looks. Its
+      # per-user install path is the other one a local build uses.
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller==6.22.3
+
+      # A release whose notes name a tag that does not hold the version people
+      # download is worse than no release at all.
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python -c "import dfl; print(dfl.__version__)")
+          if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match dfl/__init__.py ($version)"
+            exit 1
+          fi
+          echo "building $version from ${GITHUB_REF_NAME}"
+
+      # The same command a local build runs, so the two produce the same three
+      # files. It also fetches the pinned PresentMon into vendor/ and refuses a
+      # download whose sha256 is not the one in release.py.
+      - name: Build, package and wrap in the installer
+        run: python release.py --zip --installer
+
+      - name: Report what was built
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum DynamicFrameLimiter.exe "DynamicFrameLimiter-"*"-Setup.exe" update.json
+          {
+            echo "### Built from ${GITHUB_REF_NAME:-a manual run}"
+            echo
+            echo '```'
+            sha256sum DynamicFrameLimiter.exe "DynamicFrameLimiter-"*"-Setup.exe" update.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            release/DynamicFrameLimiter-*-Setup.exe
+            release/update.json
+            release/DynamicFrameLimiter.exe
+            DynamicFrameLimiter-*-win64.zip

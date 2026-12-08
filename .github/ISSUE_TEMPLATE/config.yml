@@ -1,0 +1,10 @@
+# A report without the app's own zip is a guess in both directions, so the form
+# is the only way in. Anything that is not a bug goes to the links below.
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, test builds and general chat
+    url: https://discord.com/invite/g5HzuXYPAs
+    about: The Savitar Media Discord, where DFL is discussed between releases.
+  - name: A download Windows or an antivirus blocked
+    url: https://github.com/Vyathaen/DynamicFrameLimiter#install
+    about: SmartScreen, Smart App Control and the PresentMon flag are all covered there before you report them.
