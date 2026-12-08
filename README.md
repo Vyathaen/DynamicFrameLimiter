@@ -27,6 +27,11 @@ addresses and their SHA-256 — which is what an updater reads.
 Questions, test builds and bug reports live in the
 [Vyathaen's Workshop Discord](https://discord.com/invite/g5HzuXYPAs).
 
+DFL is free, with no ads and no paid tier, and nothing in it is held back behind
+a payment. If it earned it, there is a [tip page on
+Ko-fi](https://ko-fi.com/savitarmedia) — the same heart in the app's top right
+corner goes there.
+
 ## What you need
 
 - Windows 10 or 11, 64-bit.
