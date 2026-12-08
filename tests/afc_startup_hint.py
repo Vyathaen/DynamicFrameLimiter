@@ -71,7 +71,7 @@ def find(widget, pred):
 for scale, name in ((1.0, "96"), (1.25, "125"), (1.5, "150"), (2.0, "200")):
     window = build(scale)
     startup = find(window, lambda c: len([k for k in c.winfo_children()
-                                          if k.winfo_class() == "TCheckbutton"]) == 5)
+                                          if k.winfo_class() == "TCheckbutton"]) == 6)
     profiles = find(window, lambda c: any(k.winfo_class() == "Label"
                                           and "panel rate" in str(k.cget("text"))
                                           for k in c.winfo_children()))

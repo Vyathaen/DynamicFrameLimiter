@@ -3,6 +3,23 @@
 Every version, newest first. The notes on each GitHub release are an excerpt of
 this file.
 
+## 0.3.0
+
+- **Updates itself.** At startup the app asks the release page whether a newer
+  build exists, downloads the portable folder when there is one, and refuses it
+  unless its SHA-256 matches the manifest. A staged update installs as part of
+  the next close - the old exe stays on disk until the copy has succeeded, so a
+  failed swap leaves something to run - and an update that arrives mid-run waits
+  for that close instead of dropping the cap under a player. The new **Update
+  automatically** toggle, beside the other startup toggles, turns it off; with it
+  off the app makes no network request at all.
+- **Says what is supported.** The page and the requirements now state that the
+  AMD path is the one that has been run on hardware, and that NVIDIA is
+  experimental and untested rather than an equal. Anti-cheat has a section of its
+  own that separates what the app does to a game (nothing) from what any given
+  title allows, and the test record is reported as the measurement programme it
+  is instead of one row of apology.
+
 ## 0.2.0
 
 First public release, as **Dynamic Frame Limiter** (it was Adaptive Frame Limiter

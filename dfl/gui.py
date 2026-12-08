@@ -1109,13 +1109,16 @@ class App(tk.Tk):
                  anchor="w", wraplength=self._wrap(290)).pack(
             fill="x", padx=10, pady=(6, 8))
 
+        self._update_thread: threading.Thread | None = None
+        self._pending_update: Path | None = None
         self.startup_vars: dict[str, tk.BooleanVar] = {}
         for index, (key, label) in enumerate(
                 (("with_windows", "Start with Windows"),
                  ("start_cap", "Start the cap when the app opens"),
                  ("start_in_tray", "Start in tray"),
                  ("minimise_to_tray", "Minimise to tray"),
-                 ("close_to_tray", "Close to tray"))):
+                 ("close_to_tray", "Close to tray"),
+                 ("auto_update", "Update automatically"))):
             var = tk.BooleanVar(value=self.prefs.startup(key))
             self.startup_vars[key] = var
             ttk.Checkbutton(behaviour, text=label, variable=var,
@@ -1124,8 +1127,13 @@ class App(tk.Tk):
                 row=index // 2, column=index % 2, sticky="w",
                 padx=(12, 8), pady=3)
 
-        # The toggles come in pairs and the fifth sits alone, so this card asks
-        # for two rows less than the profiles card beside it - and until now the
+        if self.prefs.startup("auto_update"):
+            # Once per launch, after the window is up and off the UI thread: the
+            # check is one request, and drawing must never wait for it.
+            self.after(1500, self._update_check)
+
+        # The toggles come in pairs and the sixth fills the last row, so this card
+        # still asks for a row less than the profiles card beside it - and until now the
         # difference was blank space under the last toggle. A hairline and one
         # line fill it the way the profiles column fills its own, and the row
         # above them takes the stretch so the hint stays on the bottom edge
@@ -1696,6 +1704,70 @@ class App(tk.Tk):
                 self.after(1500, self._toggle_if_ready)
         if key in ("start_in_tray", "minimise_to_tray", "close_to_tray") and wanted:
             self._ensure_tray()
+        if key == "auto_update" and wanted:
+            # Ticking it is the same request as launching with it ticked: ask
+            # now, rather than at a restart the user may not get round to.
+            self._update_check()
+
+    # -- updates -----------------------------------------------------------
+    def _update_check(self) -> None:
+        """Ask the release page once per launch whether a newer build exists.
+
+        Off the UI thread, because the window must never wait on the network:
+        offline, rate limited and up to date all have to reach the same state as
+        each other - a launch that simply works.
+        """
+        from . import __version__
+
+        if self._update_thread is not None:
+            return
+        if not getattr(sys, "frozen", False):
+            # A checkout updates with git; there is no folder to swap.
+            return
+        self._update_thread = threading.Thread(
+            target=self._update_worker, args=(__version__,),
+            name="dfl-update", daemon=True)
+        self._update_thread.start()
+
+    def _update_worker(self, current: str) -> None:
+        from . import updater
+
+        staged = updater.check_and_stage(current)
+        self._update_thread = None
+        if staged is not None:
+            self._emit("update_ready", str(staged))
+
+    def _update_ready(self, folder: str) -> None:
+        """A verified newer build is unpacked; put it in place at the first gap.
+
+        Restarting on the spot would drop a cap the player is relying on, so an
+        update that lands while a run is going waits for the quit and installs as
+        part of it. With nothing running there is no gap to leave, and the app
+        restarts straight into the new build.
+        """
+        self._pending_update = Path(folder)
+        self._log_line(f"{Path(folder).name} is downloaded and verified")
+        if self.running or self._recording:
+            self._log_line("it installs when the app closes")
+            return
+        self._quitting = True
+        self._on_close()
+
+    def _install_update(self) -> bool:
+        """Hand the staged folder to the swap script. False when there is none."""
+        from . import updater
+
+        staged, self._pending_update = self._pending_update, None
+        root = updater.install_root()
+        if staged is None or root is None:
+            return False
+        try:
+            updater.apply_on_exit(root, staged, staged.name)
+        except OSError as exc:
+            self._log_line(f"could not start the update: {exc}")
+            return False
+        self._log_line("installing it - the app restarts on the new build")
+        return True
 
     def _logging_changed(self) -> None:
         """Turn the on-disk record on or off, and remember the choice.
@@ -2871,6 +2943,8 @@ class App(tk.Tk):
                 self._show_window(payload)  # type: ignore[arg-type]
             elif kind == "note":
                 self._log_line(str(payload))
+            elif kind == "update_ready":
+                self._update_ready(str(payload))
             elif kind == "error":
                 self.status_var.set(str(payload))
                 self._log_line(str(payload))
@@ -3175,6 +3249,10 @@ class App(tk.Tk):
 
     def _close_now(self) -> None:
         self._latency_stop.set()
+        # The swap script waits for this process anyway, so a staged update is
+        # simply the last thing a quit starts: closing the app has always been
+        # the moment an update may safely land.
+        self._install_update()
         self._remember_geometry()
         try:
             # The boxes on screen are the global profile: keep the last edit of

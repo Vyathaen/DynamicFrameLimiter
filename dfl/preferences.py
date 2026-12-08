@@ -25,7 +25,7 @@ PREFS_PATH = DATA_DIR / "preferences.json"
 PROFILE_KEYS = ("background_enabled", "background_fps", "display_hz")
 
 STARTUP_KEYS = ("with_windows", "start_cap", "start_in_tray",
-                "minimise_to_tray", "close_to_tray")
+                "minimise_to_tray", "close_to_tray", "auto_update")
 
 DEFAULT_STARTUP = {
     # Register this app in HKCU's Run key when Windows starts.
@@ -40,6 +40,10 @@ DEFAULT_STARTUP = {
     "minimise_to_tray": True,
     # The close button hides to the tray; the tray menu has the real Quit.
     "close_to_tray": True,
+    # Ask the release page once per launch whether a newer build exists, and
+    # install what it finds. On by default: this is an app meant to be set up
+    # once, and a version behind is the one failure a player cannot see.
+    "auto_update": True,
 }
 
 DEFAULT_GLOBAL = {

@@ -106,8 +106,11 @@ exactly what it touches:
   folder.** The app is not loaded into the game, so there is no DLL for an
   anti-cheat to find. Whether a given game's policy allows a driver-level cap is
   that game's answer, not something an app can promise for it.
-- **No network access.** The app itself never connects to anything; only the
-  release script does, and only on the machine that builds a release.
+- **One request, for updates.** On startup the app asks the release page whether
+  a newer build exists, and when there is one it downloads it, checks its SHA-256
+  and installs it as part of the next close. Nothing about you or your machine is
+  sent. Untick **Update automatically** and it never asks at all; only the release
+  script talks to anything else, and only on the machine that builds a release.
 - **Administrator**, because writing the driver's settings and opening the
   tracing session are both administrator-only on Windows.
 
@@ -282,7 +285,8 @@ Nothing is loaded into the game. The cap is a single value written through the
 graphics driver — the same setting the vendor's own control panel exposes — and
 the measurement is a Windows ETW trace of presented frames, a system trace taken
 from outside the process. No DLL injection, no API hooks, no overlay, no game
-file opened for writing, no memory read, no synthetic input, no network access.
+file opened for writing, no memory read, no synthetic input. Its one connection is
+the update check, which is about this app rather than the game you are playing.
 
 That is the mechanism, and it is why there is nothing inside the game for an
 anti-cheat to find. Whether a given title permits a driver-level cap is still its own

@@ -26,3 +26,9 @@ vendor/
 # Per-machine state: the session logs, frame traces and the analysis cut from
 # them. The app writes these as it runs, so they stay here and never travel.
 routes/
+
+# A local test harness that drives synthetic mouse input into a game. It is not
+# part of this app and never ships: DFL's whole claim is that it writes one value
+# through the graphics driver and loads nothing into the game, and a script that
+# moves the player's camera has no place beside that claim.
+drive_camera.py
