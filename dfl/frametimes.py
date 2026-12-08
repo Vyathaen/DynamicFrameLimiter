@@ -169,24 +169,69 @@ def find_presentmon(explicit: str | None = None) -> Path:
 # given, the player saw an app that did nothing, and neither the game nor RTSS
 # nor Discord was at fault. logman clears it where PresentMon's own flag cannot.
 SESSION_NAME = "PresentMon"
+# What clearing a session can come to. Named rather than a bool because the two
+# failures are not the same thing: nothing was wrong, or the session is there and
+# this process may not stop it - and only the second one is worth telling the
+# player about instead of retrying into the same blind session.
+NO_SESSION = "none"
+CLEARED = "cleared"
+BLOCKED = "blocked"
+
+BLOCKED_HINT = (
+    "a trace session left by an earlier PresentMon is blocking every frame "
+    f'capture and Windows will not let this copy of DFL stop it: run "logman '
+    f'stop {SESSION_NAME} -ets" in an administrator prompt, then start DFL '
+    "again (or run DFL as administrator), or restart the PC")
 
 
-def clear_stale_session(timeout: float = 8.0) -> bool:
-    """Stop a trace session a dead capture left running. True if one was stopped.
+def _session_running(timeout: float) -> bool:
+    """Is PresentMon's trace session running right now?
 
-    ``logman`` exits zero only when a session was actually running, so the
-    answer is the difference between "the capture is broken" and "the game is
-    simply not presenting" - which is what lets the caller decide whether a
-    retry is worth making.
+    ``logman query NAME -ets`` exits zero for a session that exists and 2 for
+    one that does not, which is the only reliable witness: a stopped session
+    still answers, and a dead owner leaves one that looks alive.
     """
     try:
-        done = subprocess.run(["logman", "stop", SESSION_NAME, "-ets"],
+        done = subprocess.run(["logman", "query", SESSION_NAME, "-ets"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               creationflags=subprocess.CREATE_NO_WINDOW,
                               timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return False
     return done.returncode == 0
+
+
+def _run_quietly(command: list[str], timeout: float) -> None:
+    try:
+        subprocess.run(command, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=timeout,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return
+
+
+def clear_stale_session(exe: Path | None = None, timeout: float = 8.0) -> str:
+    """Stop a trace session a dead capture left running.
+
+    Two attempts, because they fail for different reasons. ``logman`` is denied
+    (exit 5, "Access is denied") for a session an elevated PresentMon started and
+    this process may not stop; PresentMon terminates that same session itself
+    without administrator rights (measured 2026-12-08 against a session left by
+    an elevated capture), so it is tried before giving up. ``exe`` is what makes
+    the second attempt possible.
+
+    Returns NO_SESSION, CLEARED, or BLOCKED - the last one being the only case
+    where the caller has something to tell the player.
+    """
+    if not _session_running(timeout):
+        return NO_SESSION
+    _run_quietly(["logman", "stop", SESSION_NAME, "-ets"], timeout)
+    running = _session_running(timeout)
+    if running and exe is not None:
+        _run_quietly([str(exe), "--session_name", SESSION_NAME,
+                      "--terminate_existing_session"], timeout)
+        running = _session_running(timeout)
+    return BLOCKED if running else CLEARED
 
 
 def _command(exe: Path, process: str | None, path: str, seconds: float,
@@ -277,7 +322,12 @@ def capture(exe: Path, process: str | None, seconds: float,
     rows = finish_capture(proc, path, seconds + 45)
     if rows:
         return rows
-    if not clear_stale_session():
+    outcome = clear_stale_session(exe)
+    if outcome == BLOCKED:
+        # Nothing can be recorded while it stands, so saying which session it is
+        # and who can clear it beats a second empty sample and "no frames".
+        raise PresentMonError(BLOCKED_HINT)
+    if outcome == NO_SESSION:
         return rows
     proc, path = start_capture(exe, process, seconds, hide_timeout)
     return finish_capture(proc, path, seconds + 45)
@@ -301,8 +351,9 @@ class LiveCapture:
                  clear_first: bool = False) -> None:
         # Asked for by the loop when it replaces a session that returned no
         # frames: a session stuck at the ETW level outlives the process, so the
-        # replacement has to clear it first or it is blind in the same way.
-        self.cleared = clear_stale_session() if clear_first else False
+        # replacement has to clear it first or it is blind in the same way. The
+        # outcome (NO_SESSION / CLEARED / BLOCKED) is kept for the loop's note.
+        self.cleared = (clear_stale_session(exe) if clear_first else NO_SESSION)
         # The CSV on disk is held exclusively for the whole capture, so the file
         # cannot be read until the tool exits. Its stdout can: one session, piped
         # and parsed line by line as it runs.

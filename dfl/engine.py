@@ -1719,6 +1719,13 @@ class FrameLoop:
                                     f"{BLIND_RESTART_WINDOWS} windows with "
                                     f"{self.process_name} in front: capture "
                                     "restarted")
+                            if getattr(session, "cleared", "") == frametimes.BLOCKED:
+                                # Replacing the session again would be the same
+                                # blind session: say what has to happen instead.
+                                note += (" - but a trace session from an earlier "
+                                         "capture is still there and this copy "
+                                         "of DFL may not stop it: run DFL as "
+                                         "administrator to clear it")
                     on_window(WindowEvent(time.monotonic() - started_at, 0.0, None, None,
                                           self.applied, 0, self._logged(note),
                                           False, True))
