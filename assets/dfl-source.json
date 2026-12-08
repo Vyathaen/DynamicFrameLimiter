@@ -1,0 +1,64 @@
+{
+  "source": {
+    "file": "assets/dfl-source.webp",
+    "origin": ".cloud-attachments/c8a3cbe8addffb64e16932ecef4550545df879cbc27c082a411bcdc460b45d17.webp - the artwork attached in the chat on 2026-12-07, copied here as assets/dfl-source.webp",
+    "sha256": "c8a3cbe8addffb64e16932ecef4550545df879cbc27c082a411bcdc460b45d17",
+    "format": "WEBP",
+    "pixels": [
+      896,
+      1175
+    ]
+  },
+  "crop": [
+    150,
+    307,
+    746,
+    903
+  ],
+  "crop_side": 596,
+  "canvas": 1024,
+  "corner_radius": 0.19,
+  "sizes": [
+    [
+      256,
+      256
+    ],
+    [
+      128,
+      128
+    ],
+    [
+      64,
+      64
+    ],
+    [
+      48,
+      48
+    ],
+    [
+      40,
+      40
+    ],
+    [
+      32,
+      32
+    ],
+    [
+      24,
+      24
+    ],
+    [
+      20,
+      20
+    ],
+    [
+      16,
+      16
+    ]
+  ],
+  "outputs": {
+    "assets/dfl.png": "3b0dd2be31c12f92357ef7f2fa9638ecf8972521a82f8000f378523f2e5e8955",
+    "assets/dfl.ico": "804a6f67668a06b25a3942adef228c00761c64ffc27f6e1a2c412dfd7a2f4b78"
+  },
+  "generator": "build/make_icon.py"
+}

@@ -1,0 +1,239 @@
+# Changelog
+
+Every version, newest first. The notes on each GitHub release are an excerpt of
+this file.
+
+## 0.2.0
+
+First public release, as **Dynamic Frame Limiter** (it was Adaptive Frame Limiter
+while it was being built).
+
+- **A frame cap that follows the scene**, through the graphics driver rather
+  than a hook: the rate is steered from per-frame GPU busy time, so it moves with
+  the scene instead of sitting at one number, and changing it does not hitch the
+  game.
+- **A panel ceiling**: the cap aims a few percent under your monitor's refresh
+  rate, so no frames are spent on pictures the panel cannot show. Frame
+  generation halves that ceiling again.
+- **Per-game profiles** for the panel rate and the power-saving background cap;
+  a game's own values always win over the global ones.
+- **A system-wide hotkey** (Home by default) that starts and stops the cap from
+  inside the game, rebound by pressing the key you want.
+- **Record comparison**: the same game measured twice, without the cap and with
+  it, drawn as frame-time graphs with the numbers beside them, and savable as a
+  PNG or to the clipboard.
+- **Tray behaviour**: close or minimise to the tray, with the cap still running;
+  Quit restores your driver settings.
+- **Enable logging**, off by default, with the disk cost stated next to it.
+  Each logged second also carries its input-to-photon latency against its frame
+  interval, so a cap that quietly leaves a second frame in flight shows up in the
+  log rather than in the feel of the game. The same ratio at the second's 90th
+  percentile sits beside it: a steady queue and a scene that spiked read alike on
+  a median and nothing alike on the tail.
+- **Report a bug**, which writes one zip of the session log, frame trace,
+  comparison halves, crash log, preferences and system facts to attach to a
+  report.
+- **Support and Discord links** in the window: a tip page, and the Discord
+  where reports and test builds live.
+- **A new look**: near-black cards on black, monospaced numerals and section
+  captions, and one accent for what is live - crimson on a Radeon, green on a
+  GeForce - so the panel reads as an instrument rather than a form.
+- The Anti-Lag warning is only drawn on a Radeon, and `--self-test` draws its
+  comparison graphs against the refresh rate of the display it runs on.
+- **The startup card fills its column**: its ten toggles reach two rows short
+  of the profiles card beside it, and the difference was blank space under the
+  last one. A hairline and a line - "the cap keeps running while the window is in
+  the tray" - now sit on the card's bottom edge, in the same grammar as the
+  other column's hint. The panel is not a pixel taller for it.
+- **The profiles hint breaks where the sentence does**: the line about per-game
+  values used to wrap between the semicolon and "a", leaving a bare article at
+  the end of the first line at 96% and 125%. The break is now part of the text,
+  on the same two lines as before, so the panel is no taller anywhere.
+- **The header names the card in charge, and the one that is only present**:
+  a second, muted line under the adapter's name reads "NVIDIA GeForce RTX 4060
+  is here and unused" when the cap is on a Radeon - and the other way round when
+  an integrated Radeon has given way to a GeForce - with the same fact in the
+  log beside the reason, so a hybrid laptop no longer looks like it is limiting
+  a card nobody can see. A machine with one card gets no second line and the
+  header keeps its height.
+- **The panel follows the window to a monitor at another scale**: with
+  per-monitor awareness Windows no longer stretches the window when it is
+  dragged between displays, so the fonts, the wrap widths and the window's own
+  size are recomputed when the scale changes - and the panel fits the monitor it
+  has landed on, giving up the paragraph on a short one and taking it back on a
+  roomy one. At 200% on 1080p even one log line is too many, so the whole log
+  card goes - caption, padding and all - rather than the cards under it being
+  clipped; the lines are still kept in the run's record and come back with the
+  card when the screen has room again. A screen shorter still closes the gaps
+  between the sections to 2 px rather than cutting the status line. The room is
+  measured with the title bar that monitor actually draws, not the system
+  one's. Hints built after the wrap widths were
+  noted used to keep the old display's wrap for good, which made the panel
+  taller than it needed to be after a move.
+- **A run says when it could not read the game's display**: if the game's own
+  window cannot be asked - it has not mapped one, or Windows will not name its
+  monitor - the ceiling falls back to the Display Hz box or the primary panel,
+  and a cap set for the wrong screen looks exactly like a cap that works. The
+  start notes now say so and name the rate and the source: "could not read the
+  game's own display: the ceiling falls back to 144 Hz, the rate in the Display
+  Hz box - right only if the game is on that screen". The start notes were also
+  being overwritten with the driver's two sentences just before the window read
+  them, so the existing "the game is on a 60 Hz display" note never showed; both
+  now reach the log.
+- **The rate follows the game's display everywhere**: the terminal commands and
+  the record-comparison graphs called the game's display rate too, instead of
+  the primary panel's. `--hz` still wins where it is given, and both now say
+  which display the ceiling came from.
+- **A minimized game still answers its own panel**: starting a run while the
+  game was minimized read no display at all (a minimized window is parked at
+  -32000 with a stub rectangle), so the cap quietly kept the desktop panel's
+  rate instead of the one the game is shown on. The window's restored rectangle
+  now answers both which window is the game and which display it belongs to.
+- **Its own icon**: the window, the taskbar button, Alt-Tab and the notification
+  area all wear the app's gothic clock face now, taken from the artwork and cut
+  to a rounded square with the painted checkerboard dropped. The window sets the
+  256 px image for the large handle, so it stays sharp above 100% scaling.
+- **High-refresh panels are no longer capped at 300**: the NVIDIA path and the
+  loop's own default ceiling both stopped at 300 FPS, so a 480 Hz panel could
+  never be filled. Both now reach the driver's own maximum - NVAPI accepts 1000 -
+  and the panel's ceiling, not a number in the app, is what bounds the cap.
+  Radeon and 144 Hz machines get exactly the numbers they had.
+- **A run opens at a figure it can hold**: the 1000 the loop carries as its
+  driver-wide ceiling is a bound, not a starting cap, and three entry points
+  were using it as one - `dfl watch` with nothing measured, the window before
+  its first cap, and the loop when no frame rate could be read. A run now opens
+  at the rate just measured, then at the cap already in force, and otherwise at
+  the panel's ceiling, with the driver's own maximum as the floor of last
+  resort, so a 144 Hz Radeon still opens exactly where it did. The terminal
+  command also narrows its band to the driver's maximum now, instead of asking
+  Chill for a cap above 300.
+- **The discrete card is preferred on a hybrid laptop**: with a Radeon iGPU and
+  a GeForce in the same machine, the cap now goes to the NVIDIA driver instead of
+  the integrated Radeon, instead of looking connected while limiting the wrong
+  adapter. The log names the adapter it chose and why.
+- **The ceiling follows the game's display**: the refresh rate is read from the
+  monitor the game's own window is on, so a game on a second panel at another
+  rate is capped for the screen it is really shown on. The Display Hz box stays
+  as the fallback whenever no game window can be found.
+- **Crisp text at 125% and 150%**: the window is DPI-aware - declared in the
+  exe's manifest, and set at startup for a checkout run - so Windows no longer
+  stretches a 96-DPI drawing. The panel also switches to a compact layout when
+  the scaled content would not fit the desktop: the onboarding paragraph and two
+  log lines give way, never a control, so it still opens at 976 px on a 1080p
+  laptop at 150%.
+- **PresentMon 2.6.1** (Intel, MIT) ships in the zip and is used from beside the
+  exe, so frame capture works without installing anything else.
+- **A background cap no longer fights the foreground**: the foreground read has
+  to name the same other application on two windows before the 30 FPS cap drops,
+  while a single window naming the game hands the adaptive cap back at once, and
+  a cap that was handed back stays handed back for ten seconds. A foreground
+  read that fails - nothing in front, or a name that cannot be resolved - is
+  neither the game nor another application: it keeps the cap as it is instead of
+  counting toward the drop. It is that hold,
+  not a second confirmation, that stops a read alternating between a browser and
+  the game from writing 30 and 138 on alternate seconds for four minutes
+  (2026-12-06). When the driver accepts the background cap and does not
+  apply it, the adaptive cap is handed back; after three such episodes the
+  feature is left off for the rest of the run rather than rewritten every other
+  second.
+- **A cap the driver accepts and does not apply is said out loud, once**: a game
+  presenting above its cap for eight seconds is no longer explained as a menu and
+  left alone. The number is written once more and the log says it was not in
+  force, naming how long it has lasted and, when the frames show it, that nothing
+  was waiting inside Present - frames that spend under a millisecond there while
+  the game runs at twice the cap say so after four seconds instead (2026-12-06:
+  0.05 ms in Present against 5.25 ms when the cap was biting). A stale cap is
+  also re-seeded from the measured rate once per quiet period rather than on
+  every window, so a write that does not take is not repeated 209 times in ten
+  minutes.
+- **A run stops when its game has been closed for three minutes**, handing the
+  cap back to the panel's ceiling and ending the loop, while a replacement game
+  still takes the run over inside the wait. The loop used to wait out the rest
+  of the session, logging 7,192 empty windows over three hours.
+- **The app's own window is recognised under its current name**: the check for
+  its own process still listed only the two older names, so the window could be
+  adopted as the game to follow.
+- **A panel rate left in the box no longer becomes the run's ceiling**: the
+  ceiling was only ever lowered, so a Display Hz box still holding 60 cut the
+  top to 57 FPS and the game's own 144 Hz display could not raise it back - a
+  whole session ran unable to pass 57 while its log said 144. The display the
+  game is on now sets the top outright (2026-12-07).
+- **Lowering Display Hz lowers the cap in force**, including while the game is
+  behind another window: the number the game got back on returning to the front
+  was the one taken before the edit.
+- **Stop, pressed during the lead-in before a run starts, now stops**: the
+  button already said "Stop adaptive cap", but the click was read as a fresh
+  start and pushed the lead-in out again.
+- **A cap the driver drops again is written again**: one rewrite per episode
+  assumed it would be lost once, so a game that lost it twenty seconds later ran
+  free for the rest of the session with only the first sentence in the log. The
+  rewrite is now retried at most every thirty seconds while the cap is ignored,
+  and an episode that ends starts the count again.
+- **The window opens where it was left**, not at the top left of the desktop,
+  and a saved place that is no longer on a screen (a monitor unplugged since) is
+  dropped rather than opening an invisible panel.
+- **The log keeps a session's worth of lines and scrolls**: it kept six and
+  rebuilt them every time, so a taller window still showed the last two entries
+  and dragging back was undone by the next line. The buffer now holds 500, a
+  scrollbar sits beside it, and a note arriving while you are reading an older
+  entry no longer jumps you to the bottom.
+- **A capture that goes quiet is now restarted instead of believed**: a
+  PresentMon session that stops delivering frames while the followed game is
+  alive and in front looked exactly like a game that had quit, so the loop
+  stacked empty windows and then handed the cap back and stopped (2026-12-07,
+  wwm: 118 windows over 187 s, no frames, while the game was in front). Eight
+  empty windows in a row with the game in front replace the session, and the
+  log says so.
+- **Starting in the tray no longer flashes the panel on screen**: the window
+  was withdrawn at the end of the build, after measuring the layout had already
+  mapped it, so it appeared for a frame and vanished. It is hidden first now,
+  before the driver is even opened, and is shown again only if the tray refuses
+  to take it.
+- **A game that holds its own rate is left alone**: a title locked to 60 FPS by
+  design (Elden Ring) opened at 55, because the run placed the cap at 91.5% of
+  the rate it measured and then probed above the lock for the rest of the
+  session - five frames short of the game's own limit, with a cap write every
+  few seconds. A window that measured the GPU idle no longer places the cap in
+  the band: the run opens at the ceiling, where the cap holds nothing, and the
+  log says the game is holding the rate by itself. The rate is never learned as
+  a ceiling, so a cutscene locked to 60 cannot leave the rest of the game capped
+  when it ends.
+- **Every profile in one place, editable before its game is started**: the
+  panel's profile box is about the game in front and nothing else, so a profile
+  could only be read while that game was running. **manage profiles** in the
+  Profiles caption opens a list of every profile, each row naming what it sets,
+  and the values are edited there with no game needed. Saving replaces that
+  game's entry rather than merging into it, so a value set back to the global
+  one is dropped instead of staying behind.
+- **An app the loop followed by accident can be ignored**: every executable the
+  cap follows gets learned figures of its own, which is how a launcher, a video
+  player, or whatever was in front when Start was pressed ends up in the list.
+  **Ignore this app** drops its saved profile and its learned figures and
+  remembers the decision, so the next run does not write the app back in. An
+  ignored app is still capped - only what is written down about it stops.
+- **The status line wraps instead of running off the panel**: the lines that
+  reach it are the ones worth reading - a PresentMon failure names its own
+  remedy in the same sentence - and the label had no wrap width, so the part
+  that ran past the window edge was the part that said what to do. It wraps to
+  the footer's width on every resize now, and the footer is packed ahead of the
+  log so a second line is never taken from it.
+- **The log's scrollbar belongs to the log**: it was a classic Tk bar, painted in
+  Windows' colours with arrow buttons brighter than anything else in the window.
+  It is the theme's clam bar now - the log's own trough, and a thumb the colour
+  of the card's border. A bar with nothing to scroll is disabled by Tk, and clam
+  draws a disabled thumb in its own light grey, so the bar turned white as soon
+  as the log's lines fitted and went back to the theme as soon as they did not;
+  every state of it is named now.
+- **The button says Stop while a start waits for a game**: started at launch with
+  no game in front, the run is over but the cap is not - it is held at the
+  ceiling and another attempt is booked - and the button still offered "Start
+  adaptive cap", so a click began a second attempt instead of ending the wait.
+  It now reads "Stop adaptive cap" for the whole wait, and pressing it cancels
+  the retry and gives your driver settings back.
+- **Frame generation is detected from the frames themselves**: DLSS 3, FSR 3 and
+  the drivers' own interpolation present one frame and show two, so the capture
+  sees twice as many display changes as presents. The ceiling then follows half
+  the panel's rate by itself - 69 FPS on a 144 Hz panel, exactly the figure the
+  Display Hz box used to be halved to by hand - and goes back to the panel's
+  rate when the doubling stops.
+- The app is unsigned; Windows SmartScreen will warn on first launch.

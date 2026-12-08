@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -720,11 +721,15 @@ class FrameLoop:
         # recognised by it, and a UI that renders once on its way past is not.
         self._front_streak_name = ""
         self._front_streak = 0
-        # The last note that was written out. A state that lasts minutes - a game
-        # waiting in the background, a closed one, a stall held through - would
-        # otherwise be logged once a second for the whole of it (2026-12-06, 40 s
-        # of "held through a stutter" and 18 s of "waiting for the game in front").
-        self._last_note = ""
+        # The notes that were written out lately. A state that lasts minutes - a
+        # game waiting in the background, a closed one, a stall held through -
+        # would otherwise be logged once a second for the whole of it (2026-12-06,
+        # 40 s of "held through a stutter" and 18 s of "waiting for the game in
+        # front"). One slot was not enough: a skipped desktop window and a reading
+        # held through a stutter alternate, and each one wiped the other's memory,
+        # so both came back every couple of seconds and the log was a wall of them
+        # (2026-12-08). A handful of notes back is.
+        self._recent_notes: deque[str] = deque(maxlen=8)
         # Told which application the loop is following, when it has to change.
         self.on_retarget: Callable[[str], None] | None = None
         # New numbers handed over by the window while the run is going: the
@@ -930,12 +935,15 @@ class FrameLoop:
         """Say a lasting state once, not once every window.
 
         The window is still written to the log either way; only the sentence that
-        goes with it is dropped when it has not changed, so a game waiting for
-        its next switch does not fill the file with the same line.
+        goes with it is dropped when it was said recently, so a game waiting for
+        its next switch does not fill the file with the same line. Recent, not
+        last: two kinds of window take turns (a skipped desktop one and a reading
+        held through a stutter), and remembering only the last sentence let each
+        of them reprint the other's every couple of seconds.
         """
-        if note and note == self._last_note:
+        if not note or note in self._recent_notes:
             return ""
-        self._last_note = note
+        self._recent_notes.append(note)
         return note
 
     def _note_front(self, rows: list[dict]) -> None:

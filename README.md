@@ -1,0 +1,280 @@
+# Dynamic Frame Limiter
+
+A small Windows app that holds your frame rate at the highest your graphics card
+can actually keep right now, instead of pinning one fixed number. It watches how
+loaded the GPU is and moves the cap with the scene: letting the rate rise towards
+your monitor's limit when there is room, and giving back only as much as it must
+when the game gets heavier. Frames arriving on time is the point — smooth motion
+without the input delay of a fully loaded GPU.
+
+## Download
+
+Two files on the **Releases** page, one app:
+
+- **`DynamicFrameLimiter-0.2.0-Setup.exe`** — the installer, and the one to
+  start with. It puts the app and the frame-capture tool in one folder, adds a
+  Start menu entry, and uninstalls cleanly.
+- **`DynamicFrameLimiter-0.2.0-win64.zip`** — the same folder, portable: unzip it
+  anywhere and run the exe. For a USB stick, or a machine you do not install
+  software on.
+
+The app is free: nobody should be charging you for it, and a copy sold or bundled
+anywhere else is not from here and is not supported. Every release publishes a
+`SHA256SUMS.txt` beside the downloads; if a file does not match its line there, do
+not run it. The release also carries `update.json` — the version, both download
+addresses and their SHA-256 — which is what an updater reads.
+
+Questions, test builds and bug reports live in the
+[Savitar Media Discord](https://discord.com/invite/g5HzuXYPAs).
+
+## What you need
+
+- Windows 10 or 11, 64-bit.
+- An AMD Radeon or an NVIDIA graphics card.
+- Administrator rights for the app (Windows will ask).
+
+## Install
+
+1. Run `DynamicFrameLimiter-0.2.0-Setup.exe`.
+2. Accept the administrator prompt. The installer needs it to write beside
+   Program Files; the app needs it for the reasons under "What it does to
+   Windows".
+3. Leave **Launch Dynamic Frame Limiter** ticked, or start it from the Start
+   menu.
+
+It installs `DynamicFrameLimiter.exe` and `PresentMon-2.6.1-x64.exe` into the
+same folder, so the two cannot be separated by accident.
+
+## Portable install
+
+1. Unzip the **whole** folder somewhere you will keep it, for example
+   `C:\Games\DynamicFrameLimiter`.
+2. Keep `DynamicFrameLimiter.exe` and `PresentMon-2.6.1-x64.exe` **in the same
+   folder**. The exe looks for the PresentMon beside it first, and it cannot
+   measure frames without it. Moving the exe out on its own is the one way to
+   break it.
+3. Run `DynamicFrameLimiter.exe`.
+
+**The administrator prompt.** Windows asks for elevation every launch, installed
+or not. The app needs it to talk to the graphics driver and to start the trace
+that reads frame times, so it will not start if you decline. Accept the prompt.
+
+**SmartScreen.** Neither file is code-signed yet, so the first launch may show
+"Windows protected your PC". Click **More info → Run anyway**. Some antivirus
+products also flag `PresentMon-2.6.1-x64.exe` because it starts a Windows
+tracing session to read frame times; allow it and keep the file, or the app will
+report that frame capture is unavailable.
+
+**Smart App Control.** Windows 11's Smart App Control blocks an unsigned app
+outright — there is no **Run anyway** — and DFL cannot start until it is off:
+Settings → Privacy & security → Windows Security → App & browser control →
+Smart App Control. Turning it off is one-way; switching it back on needs a
+Windows reset, so decide before you do it. A code-signed build would not need
+this, and signing is not in place yet.
+
+## What it does to Windows
+
+DFL works through the driver rather than inside the game, and it is worth knowing
+exactly what it touches:
+
+- **One frame cap, written through the graphics driver.** On an AMD card that is
+  a single value through ADLX's Radeon Chill interface; on an NVIDIA card the
+  same value goes through NVAPI. Nothing else in the driver is changed, and the
+  settings it found are put back when you stop the cap or quit the app.
+- **A frame-time trace while a run is going.** It starts
+  `PresentMon-2.6.1-x64.exe` beside it, which opens a Windows ETW tracing session
+  named `PresentMon` and reads one row per presented frame. The session is closed
+  when the run ends.
+- **The name of the window in front**, to know which game is being played and
+  which profile applies to it.
+- **No injection, no overlay, no hooks, and nothing written into a game's
+  folder.** The app is not loaded into the game, so there is no DLL for an
+  anti-cheat to find. Whether a given game's policy allows a driver-level cap is
+  that game's answer, not something an app can promise for it.
+- **No network access.** The app itself never connects to anything; only the
+  release script does, and only on the machine that builds a release.
+- **Administrator**, because writing the driver's settings and opening the
+  tracing session are both administrator-only on Windows.
+
+Everything it stores is in `%LOCALAPPDATA%\DynamicFrameLimiter`: your
+preferences, what each game has learned, a snapshot of the driver settings taken
+when a run starts, and any log you asked for.
+
+## Using it
+
+- **Start DFL** — press it, then switch to your game. The app waits a
+  few seconds so you can get back into the game, then begins.
+- **Stop** — press it again, or use the hotkey. Your driver settings are put
+  back the way they were when you started.
+- **Display Hz** — your monitor's rate. The cap aims a few percent under it, and
+  frame generation is detected from the frames themselves, so the ceiling halves
+  by itself. A game that holds a rate of its own (a 60 FPS lock in the game) is
+  left at that rate rather than capped under it.
+- **Hotkey** — `Home` by default, and it starts and stops the cap from inside the
+  game. Click the Hotkey button and press the key you want to change it.
+- **Profiles** — the panel rate and the power-saving background cap are per game.
+  A game's own saved values always win over the global ones. **manage profiles**
+  in the Profiles caption lists every saved profile, so one can be read and
+  changed before its game is started, and an app the loop learned about by
+  following it by accident can be ignored.
+- **Power-saving background cap** — an optional, independent cap for when the game
+  is rendering behind another window. It is separate from DFL and
+  either works without the other.
+- **Record comparison** — measures the same game twice, once as you have it set up
+  and once with DFL steering, and draws both as frame-time graphs.
+  Each half starts when you press its own button, so whatever you change in
+  between is yours to decide.
+
+While the cap runs, AMD Anti-Lag is switched off by the driver, and turning
+Anti-Lag back on stops the cap — the two features exclude each other.
+
+## The tray
+
+Closing the window hides it to the tray; the cap keeps running. Minimising can do
+the same (see the Startup and tray options). Right-click the tray icon for
+**Show window**, **Start/Stop DFL** and **Quit**; left-click it to bring
+the window back.
+
+**Quit** is the real exit. It restores your driver settings. Closing the window
+is not quitting — that is what keeps the cap running while you play.
+
+## Enable logging
+
+Off by default. With it off, playing writes no log at all.
+
+Tick **Enable logging** in the Adaptive control panel when you want a record
+worth sending in with a problem report, or when you are tuning. While it is on,
+each run writes:
+
+- a **session log** — one line a second describing what the cap decided,
+- a **frame trace** — every frame of the run, compressed,
+- and a **crash log**, so a crash in the graphics driver leaves a traceback.
+
+and a recorded comparison keeps the frames behind its numbers as well.
+
+**The cost:** these are real writes — tens of megabytes in an hour of play for
+the frame trace — plus a little extra CPU, because the figures they contain have
+to be measured. Leave it off for ordinary play and turn it on only while you are
+chasing something. It takes effect on the **next** run, not the one in progress.
+
+Everything lands in `%LOCALAPPDATA%\DynamicFrameLimiter`. To send a report, tick
+**Enable logging**, reproduce the problem, then press **Report a bug**: it writes
+one zip holding the session log, the frame trace, both comparison halves, the
+crash log, your preferences, the last lines of the window and a few facts about
+your system. Attach that zip and nothing else is needed.
+
+## Where your settings live
+
+`%LOCALAPPDATA%\DynamicFrameLimiter` holds your preferences, what has been
+learned per game, a snapshot of the driver settings taken when a run starts, and
+any logs you asked for. Delete the folder to reset everything except the driver
+settings themselves.
+
+To uninstall: **Quit** from the tray menu first, so your driver settings are put
+back. Then, if you used the installer, remove the app from Settings → Apps; if
+you used the portable zip, delete the folder. Your settings in
+`%LOCALAPPDATA%\DynamicFrameLimiter` are left alone either way — delete that
+folder too if you want them gone.
+
+## How the numbers are measured
+
+Every figure in the panel, and every number behind a recorded comparison, comes
+from frames rather than from an estimate:
+
+- **Source** — Intel PresentMon 2.6.1, one row per presented frame, for every
+  application on the machine. The loop keeps the rows of the process it is
+  following and drops the rest.
+- **The window** — one second of that process's frames. GPU busy is the mean of
+  `MsGPUBusy` over those frames; on a card that does not report it, the driver's
+  utilisation sample stands in.
+- **The decision** — the cap moves in 2 FPS steps, at most once a second, inside
+  an 89–94% GPU-busy band, and a 70% tripwire refuses to raise it into a scene
+  that has already started stuttering. A window the cap did not actually hold is
+  not used as a measurement at all.
+- **Latency** — `MsUntilDisplayed`, present to display, averaged over the same
+  window.
+- **A comparison** — two halves of the same run, each started by its own button,
+  drawn against the display's own refresh rate, with the frames behind both
+  kept.
+
+Numbers are only comparable within one machine at one moment, which is why the
+app records them rather than remembering them. If you report a result, name the
+GPU and driver version, the game and its settings, the resolution, and how long
+each half ran; that is enough for anyone to reproduce it.
+
+## Compatibility
+
+**What it needs**
+
+| | |
+|---|---|
+| Windows | 10 or 11, 64-bit |
+| GPU | AMD Radeon (through ADLX 1.0.3) or NVIDIA (through NVAPI) |
+| Capture | `PresentMon-2.6.1-x64.exe` beside the exe |
+| Rights | Administrator |
+
+**What it handles**
+
+- Exclusive fullscreen, borderless and windowed games — the window in front is the
+  one followed, and a windowed game rendering behind another is not.
+- Frame generation: the ceiling halves by itself while frames are being generated
+  and goes back when they stop.
+- A game that holds a rate of its own (a 60 FPS lock) is left at that rate and
+  never capped under it.
+- Another tool writing a cap at the same time is noticed and repaired: a cap DFL
+  did not set is not a measurement of the game.
+- VRR: the app aims a few percent under the **Display Hz** you enter, which is
+  what keeps frames on time on a variable-rate panel.
+
+**Known limits**
+
+- The cap is a driver setting, so it belongs to the machine rather than to a
+  game: only one cap can be in force, and DFL puts the driver back when it stops.
+- A game that ignores the driver's cap (rare — usually a launcher or a wrapper)
+  is reported in the log as a cap that is not in force instead of being believed.
+- Anti-cheat: nothing is injected or written into the game. Whether a game's
+  policy allows a driver cap is its own answer, so try a single-player title
+  first if you are unsure.
+- PresentMon cannot start if another copy, or a killed capture, left its ETW
+  session running. The app clears that when it can and says so when it cannot.
+
+**Tested so far**
+
+| Game | What was run |
+|---|---|
+| Wardogs — `WardogsClient-Win64-Shipping.exe` (Unreal Engine) | the longest runs: hundreds of one-second windows between 30 and 138 FPS on a 144 Hz panel, including a background cap and a game left running behind the desktop |
+
+One title, one GPU. If you try it in something else, the bug-report template asks
+for exactly what is needed to add a row here: the game, the GPU, the driver
+version, the resolution, and the session log from **Report a bug**.
+
+## If something is wrong
+
+- **"frame capture unavailable"** — `PresentMon-2.6.1-x64.exe` is missing, was
+  moved out of the folder, or was quarantined. Restore it beside the exe.
+- **No game detected** — start the cap with the game window in front. A menu or a
+  loading screen still counts as the game; the desktop does not.
+- **The hotkey does nothing in game** — if the game runs at a higher privilege
+  level than the app, Windows will not pass the key. Run the app as
+  administrator.
+- **The cap is a little below your monitor's rate** — that is intended: a few
+  percent of headroom is what keeps frames on time. Frame generation halves the
+  ceiling again, and is detected without being asked.
+- **Frame rates look the same as before** — if the game is CPU-bound, no cap can
+  raise it. The app only removes the delay a GPU-bound cap would add. A game
+  that holds 60 FPS by itself says so in the log: there is nothing to steer
+  there, and the cap is left above it.
+
+## Licence
+
+All rights reserved. The app is free to download and to run, including on
+machines you look after for other people; you may not sell it, redistribute it,
+or publish modified builds. The source is public so that what the app does can be
+read, not so that it can be reused elsewhere. The full text ships as `LICENSE`.
+
+## Third-party software
+
+`PresentMon-2.6.1-x64.exe` is Intel's PresentMon, © 2017-2024 Intel Corporation,
+distributed under the MIT licence. The full licence text ships in
+`LICENSE-PresentMon.txt`. It is started by the app, only while frames are being
+measured, and it is stopped again afterwards.

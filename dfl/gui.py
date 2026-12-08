@@ -110,6 +110,12 @@ POLL_MS = 500
 # ever show, and the older ones were gone rather than scrolled away (2026-12-07).
 LOG_LINES = 6
 LOG_KEEP = 500
+# How often a window with nothing of its own to say reaches the log. Every window
+# writes its figures into the Live panel anyway, so the log only needs the
+# heartbeat: one line a second of "144 FPS, busy 4%, cap 138" pushed the notes
+# that matter - a step, a lost cap, a closed game - out of a six-line box
+# (2026-12-08).
+LOG_QUIET_S = 15.0
 # The log's share when the panel has to fit a short desktop at a large scale.
 COMPACT_LOG_LINES = 4
 # One second of frames per decision. The loop's tuning - the 89/94 usage band,
@@ -127,6 +133,34 @@ LATENCY_MIN_FRAMES = 10
 # Nothing in the cap depends on either.
 SUPPORT_URL = "https://ko-fi.com/savitarmedia"
 DISCORD_URL = "https://discord.com/invite/g5HzuXYPAs"
+# The marks on those two pills: both drawn, because no font carries Discord's and
+# a character for the heart cannot be made bigger than the words without setting
+# the type larger, which pushes the pill - and the panel - taller. A canvas is
+# sized in pixels and sits inside the height the words already ask for.
+LINK_MARK_PX = 14
+HEART_MARK_PX = 16
+# A heart in a 0..1 box: the two lobes, then down to the point.
+HEART_SHAPE = [(0.50, 0.94), (0.09, 0.52), (0.04, 0.28), (0.22, 0.08),
+               (0.50, 0.28), (0.78, 0.08), (0.96, 0.28), (0.91, 0.52)]
+DISCORD_ASPECT = 1.3117
+DISCORD_BLURPLE = "#5865f2"
+DISCORD_BODY = [
+    (0.8466, 0.0829), (0.7297, 0.0261), (0.6397, 0.0021), (0.6143, 0.0704),
+    (0.5281, 0.0598), (0.4424, 0.0619), (0.3857, 0.0704), (0.3567, 0.0001),
+    (0.2359, 0.0400), (0.1517, 0.0844), (0.1074, 0.1794), (0.0715, 0.2739),
+    (0.0434, 0.3678), (0.0227, 0.4613), (0.0089, 0.5543), (0.0015, 0.6469),
+    (0.0000, 0.7392), (0.0053, 0.8342), (0.0690, 0.8902), (0.1317, 0.9355),
+    (0.2245, 0.9866), (0.2585, 0.9983), (0.3079, 0.8835), (0.2296, 0.8278),
+    (0.2483, 0.8113), (0.3102, 0.8434), (0.3731, 0.8664), (0.4366, 0.8802),
+    (0.5003, 0.8848), (0.5640, 0.8802), (0.6272, 0.8664), (0.6896, 0.8434),
+    (0.7695, 0.8347), (0.6897, 0.8893), (0.7443, 0.9998), (0.8368, 0.9546),
+    (0.8992, 0.9141), (0.9625, 0.8636), (0.9957, 0.8312), (1.0000, 0.7268),
+    (0.9973, 0.6258), (0.9879, 0.5280), (0.9720, 0.4334), (0.9498, 0.3419),
+    (0.9215, 0.2533), (0.8875, 0.1675), (0.8466, 0.0829),
+]
+# centre x, centre y, radius x, radius y - the two eyes, in the same 0..1 box.
+DISCORD_EYES = [(0.3341, 0.5499, 0.0899, 0.1322),
+                (0.6664, 0.5499, 0.0899, 0.1322)]
 
 # What a bug report is built from. The newest of each, because older sessions are
 # other runs; the comparison halves are kept whole, because "it stutters with the
@@ -445,6 +479,9 @@ class App(tk.Tk):
         self._starting = False
         self._start_at = 0.0
         self._log: list[str] = []
+        # When the last plain reading was written: a window whose note says
+        # nothing is a heartbeat in the log, not a line every second.
+        self._last_window_log = float("-inf")
         # Recording runs its own thread, which then owns ADLX for two minutes;
         # these keep the rest of the window from calling into the driver at the
         # same time, and let a close end the capture in flight.
@@ -992,9 +1029,9 @@ class App(tk.Tk):
         self.report_button.pack(side="left", padx=(8, 0))
         # The two links that leave the machine, away from the buttons that touch
         # the driver so neither can be mistaken for a control.
-        self._link_pill(actions, "\u2665", "Support", SUPPORT_URL,
+        self._link_pill(actions, "heart", "Support", SUPPORT_URL,
                         colour=self.accent["accent"]).pack(side="right")
-        self._link_pill(actions, "", "Discord", DISCORD_URL).pack(
+        self._link_pill(actions, "discord", "Discord", DISCORD_URL).pack(
             side="right", padx=(0, 8))
 
         # -- profiles and tray, side by side -------------------------------
@@ -1666,9 +1703,42 @@ class App(tk.Tk):
         else:
             self._log_line("logging off: nothing is written to disk")
 
+    def _heart_mark(self, parent: tk.Misc, colour: str) -> tk.Canvas:
+        """The support heart, drawn at its own size rather than set as a glyph."""
+        size = HEART_MARK_PX
+        mark = tk.Canvas(parent, width=size, height=size, background=DARK_PANEL,
+                         highlightthickness=0, borderwidth=0, cursor="hand2")
+        mark.create_polygon(*[(x * size, y * size) for x, y in HEART_SHAPE],
+                            fill=colour, outline="", smooth=True)
+        return mark
+
+    def _discord_mark(self, parent: tk.Misc) -> tuple[tk.Canvas, list[int]]:
+        """Discord's mark as a polygon, and the two eyes cut out of it.
+
+        Traced from the vendor's own path into one polygon in a 0..1 box, so the
+        pill ships no image file and the mark stays sharp at whatever scale
+        Windows asks for. The eyes are cut in the pill's fill instead of being
+        left hollow, which is why they are returned: the pill changes colour
+        under the pointer and they have to be re-cut each time.
+        """
+        size = LINK_MARK_PX
+        width = max(1, round(size * DISCORD_ASPECT))
+        mark = tk.Canvas(parent, width=width, height=size, background=DARK_PANEL,
+                         highlightthickness=0, borderwidth=0, cursor="hand2")
+        mark.create_polygon(*[(x * width, y * size) for x, y in DISCORD_BODY],
+                            fill=DISCORD_BLURPLE, outline="")
+        eyes = [mark.create_oval((cx - rx) * width, (cy - ry) * size,
+                                 (cx + rx) * width, (cy + ry) * size,
+                                 fill=DARK_PANEL, outline="")
+                for cx, cy, rx, ry in DISCORD_EYES]
+        return mark, eyes
+
     def _link_pill(self, parent: tk.Misc, glyph: str, label: str, url: str,
                    colour: str | None = None) -> tk.Frame:
         """A small bordered link that opens ``url`` in the default browser.
+
+        ``glyph`` is either the word "discord", which draws the mark itself, or
+        a character to set before the words.
 
         The whole pill is the target, glyph and words alike: a link that only
         answers on the exact letters is a link most people will miss. It also
@@ -1680,7 +1750,20 @@ class App(tk.Tk):
                         highlightthickness=1, highlightbackground=DARK_BORDER,
                         cursor="hand2")
         widgets = [pill]
-        if glyph:
+        # Items cut out of a drawn mark, re-filled with the pill's own colour
+        # whenever it changes: a hole that kept the resting fill would show as a
+        # grey spot the moment the pointer arrived.
+        cutouts: list[tuple[tk.Canvas, list[int]]] = []
+        if glyph == "discord":
+            mark, eyes = self._discord_mark(pill)
+            mark.pack(side="left", padx=(8, 0))
+            widgets.append(mark)
+            cutouts.append((mark, eyes))
+        elif glyph == "heart":
+            mark = self._heart_mark(pill, colour or DARK_TEXT)
+            mark.pack(side="left", padx=(8, 0))
+            widgets.append(mark)
+        elif glyph:
             icon = tk.Label(pill, text=glyph, background=DARK_PANEL,
                             foreground=colour or DARK_TEXT, cursor="hand2")
             icon.pack(side="left", padx=(8, 0), pady=2)
@@ -1693,6 +1776,9 @@ class App(tk.Tk):
         def paint(background: str, border: str) -> None:
             for widget in widgets:
                 widget.configure(background=background)
+            for canvas, items in cutouts:
+                for item in items:
+                    canvas.itemconfigure(item, fill=background)
             pill.configure(highlightbackground=border, highlightcolor=border)
 
         def on_pill() -> bool:
@@ -2707,6 +2793,8 @@ class App(tk.Tk):
 
     def _show_window(self, event: WindowEvent) -> None:
         if event.skipped:
+            # A skipped window with nothing to say is the quiet case, not an
+            # entry of its own.
             self._log_line(event.note)
             return
         self.applied_cap = event.cap
@@ -2715,6 +2803,13 @@ class App(tk.Tk):
         self.cap_var.set(str(event.cap))
         self.latency_var.set("--" if event.display_ms is None
                              else f"{event.display_ms:.1f} ms")
+        # A window that says something is worth a line; one that does not is the
+        # heartbeat, and fifteen seconds of quiet between heartbeats is what keeps
+        # the log readable.
+        now = time.monotonic()
+        if not event.note and now - self._last_window_log < LOG_QUIET_S:
+            return
+        self._last_window_log = now
         busy = f"{event.busy:.0f}%" if event.busy is not None else "--"
         power = f", {event.power:.0f}W" if event.power else ""
         rate = f"{event.fps:.0f} FPS"
@@ -2968,6 +3063,10 @@ class App(tk.Tk):
         self._hotkey_previous = ""
 
     def _log_line(self, message: str) -> None:
+        if not message:
+            # A stamped line with no words after it is not an entry: it was the
+            # other half of what filled the box.
+            return
         stamp = time.strftime("%H:%M:%S")
         # Follow the newest line only when the newest line was the one on
         # screen: dragging back to read an older entry used to be undone by the

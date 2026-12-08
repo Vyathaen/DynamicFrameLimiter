@@ -1,0 +1,29 @@
+Dynamic Frame Limiter
+Copyright (c) 2026 Vyathaen. All rights reserved.
+
+This program is free to download and to run, at no charge. That is the whole of
+the permission granted here:
+
+* You may use the program for anything you do yourself, including on machines
+  you look after for other people.
+* You may not sell it, bundle it with something you sell, or require payment for
+  it or for access to it.
+* You may not redistribute it. The only official download is this repository's
+  Releases page; a copy from anywhere else cannot be trusted and is not
+  supported.
+* You may not publish modified builds, or a program built from this source,
+  under this name or any other.
+* The source is published so that what the program does can be read and checked.
+  Being able to read it grants no right to reuse it in another project.
+
+The program is provided "as is", without warranty of any kind, express or
+implied, including but not limited to the warranties of merchantability, fitness
+for a particular purpose and non-infringement. In no event shall the author be
+liable for any claim, damages or other liability arising from the use of the
+program.
+
+It changes settings in your graphics driver, and it does so on purpose: read the
+README before running it.
+
+Third-party components keep their own licences. PresentMon is Intel's, under the
+MIT licence; its text ships beside this file as LICENSE-PresentMon.txt.

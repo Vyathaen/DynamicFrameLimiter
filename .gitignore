@@ -4,9 +4,14 @@ __pycache__/
 *.pyc
 
 # PyInstaller build tree and its output. Ignored per entry rather than as a
-# folder, because a file inside an excluded folder cannot be re-included.
+# folder, because a file inside an excluded folder cannot be re-included - and
+# the four files that are not output (the icon script, the spec, the manifest
+# and the installer script) are what a clone needs to build at all.
 build/*
 !build/make_icon.py
+!build/DynamicFrameLimiter.spec
+!build/app.manifest
+!build/DynamicFrameLimiter.iss
 dist/
 
 # The staged release and the pinned PresentMon cached for it

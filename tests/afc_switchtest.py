@@ -151,4 +151,10 @@ second = loop11._logged("window skipped: wwm.exe has closed; waiting for the gam
 changed = loop11._logged("cap -> 95")
 print("dedupe           ->", repr(first), repr(second), repr(changed))
 assert first and second == "" and changed == "cap -> 95"
+# ...and two kinds of window taking turns do not wipe each other's memory: a
+# skipped desktop window between two stutter readings used to reprint both.
+loop11._logged("held through a stutter")
+returned = loop11._logged("window skipped: wwm.exe has closed; waiting for the game in front")
+print("alternating      ->", repr(returned))
+assert returned == ""
 print("\nall eleven transitions behave")
