@@ -1,5 +1,9 @@
 # Dynamic Frame Limiter
 
+[![Latest release](https://img.shields.io/github/v/release/Vyathaen/DynamicFrameLimiter?label=release)](https://github.com/Vyathaen/DynamicFrameLimiter/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d4)](https://github.com/Vyathaen/DynamicFrameLimiter/releases/latest)
+[![Licence](https://img.shields.io/badge/licence-free%2C%20source--available-8a2be2)](LICENSE)
+
 A small Windows app that holds your frame rate at the highest your graphics card
 can actually keep right now, instead of pinning one fixed number. It watches how
 loaded the GPU is and moves the cap with the scene: letting the rate rise towards
@@ -35,8 +39,13 @@ corner goes there.
 ## What you need
 
 - Windows 10 or 11, 64-bit.
-- An AMD Radeon or an NVIDIA graphics card.
+- **An AMD Radeon** — the path this has actually been run on.
 - Administrator rights for the app (Windows will ask).
+
+**NVIDIA is experimental.** The NVAPI path is written and does the same job, but
+it has never been run on NVIDIA hardware: untested, unsupported, no promises. If
+you have a GeForce and want to try it, `dfl nvidia-probe` prints what your driver
+offers, and **Report a bug** tells us whether it held.
 
 ## Install
 
@@ -84,8 +93,9 @@ exactly what it touches:
 
 - **One frame cap, written through the graphics driver.** On an AMD card that is
   a single value through ADLX's Radeon Chill interface; on an NVIDIA card the
-  same value goes through NVAPI. Nothing else in the driver is changed, and the
-  settings it found are put back when you stop the cap or quit the app.
+  same value goes through NVAPI (experimental — see Compatibility). Nothing else
+  in the driver is changed, and the settings it found are put back when you stop
+  the cap or quit the app.
 - **A frame-time trace while a run is going.** It starts
   `PresentMon-2.6.1-x64.exe` beside it, which opens a Windows ETW tracing session
   named `PresentMon` and reads one row per presented frame. The session is closed
@@ -219,7 +229,8 @@ each half ran; that is enough for anyone to reproduce it.
 | | |
 |---|---|
 | Windows | 10 or 11, 64-bit |
-| GPU | AMD Radeon (through ADLX 1.0.3) or NVIDIA (through NVAPI) |
+| GPU | AMD Radeon, through ADLX 1.0.3 — **supported** |
+| GPU | NVIDIA, through NVAPI — **experimental, untested** |
 | Capture | `PresentMon-2.6.1-x64.exe` beside the exe |
 | Rights | Administrator |
 
@@ -242,21 +253,42 @@ each half ran; that is enough for anyone to reproduce it.
   game: only one cap can be in force, and DFL puts the driver back when it stops.
 - A game that ignores the driver's cap (rare — usually a launcher or a wrapper)
   is reported in the log as a cap that is not in force instead of being believed.
-- Anti-cheat: nothing is injected or written into the game. Whether a game's
-  policy allows a driver cap is its own answer, so try a single-player title
-  first if you are unsure.
+- Anti-cheat: nothing is injected and no game folder is touched — see the
+  section below for what that does and does not settle.
 - PresentMon cannot start if another copy, or a killed capture, left its ETW
   session running. The app clears that when it can and says so when it cannot.
 
-**Tested so far**
+**Measured so far**
 
-| Game | What was run |
+Every figure the app acts on is a real presented frame, and every run keeps the
+evidence: a session log of one line a second and a per-frame trace.
+
+| | |
 |---|---|
-| Wardogs — `WardogsClient-Win64-Shipping.exe` (Unreal Engine) | the longest runs: hundreds of one-second windows between 30 and 138 FPS on a 144 Hz panel, including a background cap and a game left running behind the desktop |
+| Card | AMD Radeon RX 7900 XTX, 144 Hz panel |
+| Game | Wardogs — `WardogsClient-Win64-Shipping.exe`, Unreal Engine 5 |
+| Runs | hundreds of one-second windows from 30 to 138 FPS, including the background cap and a game left running behind the desktop |
+| Covered | exclusive fullscreen and windowed, a capped scene and a heavy one, a title that locks its own 60 left alone, and the cap re-aimed from inside a run |
+| Measured | frame-time pacing and present-to-display latency, logged every second |
 
-One title, one GPU. If you try it in something else, the bug-report template asks
-for exactly what is needed to add a row here: the game, the GPU, the driver
-version, the resolution, and the session log from **Report a bug**.
+One card and one title so far — the loop is young, and it is measured rather
+than guessed. The list grows one report at a time: **Report a bug** writes the
+zip that adds the next row, with the game, GPU, driver version, resolution and
+session log already in it.
+
+## Anti-cheat
+
+Nothing is loaded into the game. The cap is a single value written through the
+graphics driver — the same setting the vendor's own control panel exposes — and
+the measurement is a Windows ETW trace of presented frames, a system trace taken
+from outside the process. No DLL injection, no API hooks, no overlay, no game
+file opened for writing, no memory read, no synthetic input, no network access.
+
+That is the mechanism, and it is why there is nothing inside the game for an
+anti-cheat to find. Whether a given title permits a driver-level cap is still its own
+answer, and no tool can promise that for a game it does not control. DFL is new,
+so there is no track record to point at: start with a single-player game, and
+do not use it in a competitive title you cannot afford to lose.
 
 ## If something is wrong
 
