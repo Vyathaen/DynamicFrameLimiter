@@ -25,7 +25,7 @@ not run it. The release also carries `update.json` — the version, both downloa
 addresses and their SHA-256 — which is what an updater reads.
 
 Questions, test builds and bug reports live in the
-[Savitar Media Discord](https://discord.com/invite/g5HzuXYPAs).
+[Vyathaen's Workshop Discord](https://discord.com/invite/g5HzuXYPAs).
 
 ## What you need
 
