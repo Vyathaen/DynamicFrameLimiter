@@ -22,3 +22,7 @@ vendor/
 # Freebuff project state and pasted screenshots
 .freebuff/
 .cloud-attachments/
+
+# Per-machine state: the session logs, frame traces and the analysis cut from
+# them. The app writes these as it runs, so they stay here and never travel.
+routes/
