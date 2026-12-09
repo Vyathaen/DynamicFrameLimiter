@@ -122,6 +122,13 @@ class AdaptiveConfig:
     # rate was not detected, and then the driver is the only limit, as before.
     display_hz: float | None = None
     display_share: float = 0.96
+    # Whether the loop watches for frame generation and halves the panel's
+    # ceiling while frames are being generated. Off by default, and a switch the
+    # player owns: the half ceiling is right only when the game really generates
+    # frames, and a run that reads a doubling that is not there costs half the
+    # rate. With it off, the number on screen is the number the cap is compared
+    # with, which is what every build before 2026-12-09 did.
+    fg_compat: bool = False
     high_usage: float = 94.0
     low_usage: float = 89.0
     # One window is one second of real frames, so a move is allowed on every

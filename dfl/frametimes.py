@@ -647,6 +647,17 @@ GENERATED_RATIO = 1.7
 #: Below this the capture is ordinary. The gap between the two is deliberate:
 #: a window in between is no evidence either way and must not move the ceiling.
 PLAIN_RATIO = 1.3
+#: Longer than this inside Present() and the frame was held there: by a
+#: limiter, or by the pacing that makes room for an inserted frame. A game
+#: presenting freely spends a few hundredths of a millisecond in the call.
+PACED_PRESENT_MS = 0.5
+#: The share of a window's presents that may be paced and still be frame
+#: generation: about half, because the inserted frame never passes through the
+#: game's own Present() and so is never paced by it. 0.0 on this machine's
+#: captures with it off, and 1.0 under a cap that holds every frame, so the band
+#: is what is left in between (2026-12-09, wwm.exe with FSR frame generation:
+#: 50.2% over eight windows, while the display-change ratio read 1.39).
+DOUBLED_SHARE = (0.35, 0.65)
 
 
 def present_ratio(rows: list[dict]) -> float | None:
@@ -668,6 +679,28 @@ def present_ratio(rows: list[dict]) -> float | None:
     if present_ms <= 0.0 or change_ms <= 0.0:
         return None
     return present_ms / change_ms
+
+
+def paced_share(rows: list[dict]) -> float | None:
+    """Share of the presents held inside Present(): about half means doubled.
+
+    ``MsInPresentAPI`` is what the game spent inside its own Present() call. A
+    driver cap holds every frame there. Frame generation holds every *other*
+    frame there, because the inserted one is made by the driver and never passes
+    through the game - so a window that is paced for about half of its presents
+    is one the panel is being fed twice for each frame the game makes.
+
+    This is the reading to trust when the panel's own refresh hides the
+    doubling: on a 144 Hz panel showing 103 FPS with FSR generation on, display
+    changes per present came to 1.39 - under the 1.7 that ``present_ratio``
+    needs - while the paced share read 0.50 and the same capture without it read
+    0.00 (2026-12-09, wwm.exe). None when the column is empty or too short, and
+    the caller then keeps the reading it already had.
+    """
+    values = _values(rows, "MsInPresentAPI")
+    if len(values) < 20:
+        return None
+    return sum(1 for v in values if v > PACED_PRESENT_MS) / len(values)
 
 
 def present_delay_ms(rows: list[dict]) -> float | None:
@@ -790,6 +823,9 @@ class WindowStats:
     # panel shows, about 2.0 when around half of them are generated. It steers
     # the ceiling, so it is measured whether or not the run writes a log.
     present_ratio: float | None = None
+    # The share of those presents the game was held inside Present() for: about
+    # half is the same doubling, read from the frames instead of the panel.
+    present_share: float | None = None
     # Everything else this window's frames support, for tuning only: the loop
     # still steers on exactly the numbers it steered on before.
     sensors: Sensors | None = None
@@ -813,6 +849,7 @@ def window_stats(rows: list[dict], measure: bool = True) -> WindowStats:
         hitches=count_over(rows, stats.median_ms * 3.0),
         display_ms=stats.display_median_ms,
         present_ratio=present_ratio(rows),
+        present_share=paced_share(rows),
         sensors=sensors(rows) if measure else None,
     )
 

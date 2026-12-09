@@ -129,10 +129,14 @@ when a run starts, and any log you asked for.
   stop it, and a stop is respected until you press Start again.
 - **Stop** — press it again, or use the hotkey. Your driver settings are put
   back the way they were when you started.
-- **Display Hz** — your monitor's rate. The cap aims a few percent under it, and
-  frame generation is detected from the frames themselves, so the ceiling halves
-  by itself. A game that holds a rate of its own (a 60 FPS lock in the game) is
+- **Display Hz** — your monitor's rate. The cap aims a few percent under it.
+  A game that holds a rate of its own (a 60 FPS lock in the game) is
   left at that rate rather than capped under it.
+- **Frame Generation Compatibility** — off by default. Turn it on when your game
+  generates frames (FSR or DLSS): the ceiling then halves while frames are being
+  generated, because the cap limits the frames the game renders and the driver
+  shows twice as many. With it off, the rate on screen is the rate the cap is
+  compared with.
 - **Hotkey** — `Home` by default, and it starts and stops the cap from inside the
   game. Click the Hotkey button and press the key you want to change it.
 - **Profiles** — the panel rate and the power-saving background cap are per game.
@@ -211,9 +215,10 @@ from frames rather than from an estimate:
   `MsGPUBusy` over those frames; on a card that does not report it, the driver's
   utilisation sample stands in.
 - **The decision** — the cap moves in 2 FPS steps, at most once a second, inside
-  an 89–94% GPU-busy band, and a 70% tripwire refuses to raise it into a scene
-  that has already started stuttering. A window the cap did not actually hold is
-  not used as a measurement at all.
+  a narrow band near the top of the card's busy range, and a tripwire refuses to
+  raise it into a scene that has already started stuttering. The band starts at
+  89–94% GPU busy and adjusts per title. A window the cap did not actually hold
+  is not used as a measurement at all.
 - **Latency** — `MsUntilDisplayed`, present to display, averaged over the same
   window.
 - **A comparison** — two halves of the same run, each started by its own button,
@@ -241,8 +246,9 @@ each half ran; that is enough for anyone to reproduce it.
 
 - Exclusive fullscreen, borderless and windowed games — the window in front is the
   one followed, and a windowed game rendering behind another is not.
-- Frame generation: the ceiling halves by itself while frames are being generated
-  and goes back when they stop.
+- Frame generation: with **Frame Generation Compatibility** on, the ceiling
+  halves while frames are being generated and goes back when they stop. It is
+  off by default: the switch is the player saying the frames are generated.
 - A game that holds a rate of its own (a 60 FPS lock) is left at that rate and
   never capped under it.
 - Another tool writing a cap at the same time is noticed and repaired: a cap DFL
@@ -304,12 +310,20 @@ do not use it in a competitive title you cannot afford to lose.
   level than the app, Windows will not pass the key. Run the app as
   administrator.
 - **The cap is a little below your monitor's rate** — that is intended: a few
-  percent of headroom is what keeps frames on time. Frame generation halves the
-  ceiling again, and is detected without being asked.
+  percent of headroom is what keeps frames on time. With **Frame Generation
+  Compatibility** on, the ceiling halves again while frames are generated.
 - **Frame rates look the same as before** — if the game is CPU-bound, no cap can
   raise it. The app only removes the delay a GPU-bound cap would add. A game
   that holds 60 FPS by itself says so in the log: there is nothing to steer
   there, and the cap is left above it.
+- **The app closes a few seconds after it starts** — this is 0.3.0 with an
+  update already downloaded. It quits to install that update, and the script
+  that does the swap never finishes, so nothing is installed and the window
+  goes away. Do the update by hand: unzip the 0.3.1 portable folder, copy its
+  files over your old folder so `DynamicFrameLimiter.exe` and
+  `PresentMon-2.6.1-x64.exe` are replaced, then delete
+  `%LOCALAPPDATA%\DynamicFrameLimiter\updates`. The next start is 0.3.1, and
+  updates from there install and restart by themselves.
 
 ## Licence
 

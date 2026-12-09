@@ -55,6 +55,11 @@ DEFAULT_GLOBAL = {
     "background_enabled": False,
     "background_fps": 30,
     "display_hz": 0.0,
+    # Whether the loop halves the panel's ceiling while the game generates
+    # frames. Off by default: a run on 2026-12-09 that halved its ceiling for
+    # real frame generation still felt worse than no cap at all, so the behaviour
+    # is something the player asks for rather than something that arrives.
+    "fg_compat": False,
     # The system-wide key that starts and stops the cap. Home by default; a
     # player who needs the key for something else rebinds it in the window, and
     # an empty name means no hotkey at all.
@@ -94,6 +99,7 @@ def _load(path: Path) -> dict:
         "background_fps": int(_number(glob.get("background_fps"),
                                       DEFAULT_GLOBAL["background_fps"])),
         "display_hz": _number(glob.get("display_hz"), DEFAULT_GLOBAL["display_hz"]),
+        "fg_compat": bool(glob.get("fg_compat", DEFAULT_GLOBAL["fg_compat"])),
         "hotkey": str(glob.get("hotkey", DEFAULT_GLOBAL["hotkey"]) or "")
         .strip().lower(),
         "logging": bool(glob.get("logging", DEFAULT_GLOBAL["logging"])),

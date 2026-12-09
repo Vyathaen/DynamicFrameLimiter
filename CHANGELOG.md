@@ -3,6 +3,20 @@
 Every version, newest first. The notes on each GitHub release are an excerpt of
 this file.
 
+## 0.3.2
+
+- **Frame generation is a switch, and it is off.** Watching for generated frames
+  and halving the ceiling is now **Frame Generation Compatibility**, off by
+  default. Off, the rate on screen is the rate the cap is compared with, which is
+  what every build before 0.3.1 did. On, the loop halves the panel's ceiling while
+  frames are being generated, as it did while this was being measured. With a
+  real FSR capture, the half ceiling measured worse than no cap at all, so the
+  behaviour is something the player asks for.
+- **A cap that holds nothing is landed in one step.** A cap above the rate the
+  game reaches holds nothing, so the walk down bought nothing either: two steps
+  that moved neither the rate nor the load now land the cap just under the rate
+  instead of walking there two FPS at a time.
+
 ## 0.3.1
 
 The update 0.3.0 shipped could replace the files and then leave an error box

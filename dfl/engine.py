@@ -171,6 +171,16 @@ UNHELD_AGAIN_S = 20.0
 # takes the cap back after every write is not a fault this loop can fix, and
 # saying so once is the honest answer.
 UNHELD_EPISODES = 3
+# Steps down in a row that changed neither the rate nor the load: while the cap
+# is above the rate the game reaches, the card is the limit and the walk does
+# nothing but leave it pinned at 100% (2026-12-09: wwm.exe at 103 FPS on screen
+# and 100% busy while the cap walked 138 -> 89). Two is enough to tell a step
+# that bought nothing from a scene that is simply noisy: a rate that moves with
+# the cap is a cap doing its job, and the walk goes on.
+NO_GRIP_STEPS = 2
+# Seconds, and the gap in rate, before the same landing is written again: a
+# game sitting on the same figure does not need the write every window.
+LAND_QUIET_S = 15.0
 
 # Windows in a row in which the game held a rate of its own, well under the cap,
 # with the GPU idle. Only ever a sentence: a cutscene is one of those too, and a
@@ -795,6 +805,10 @@ class FrameLoop:
         self._limited_rate: float | None = None
         self._limited_windows = 0
         self._limited_said = False
+        # When a cap with no grip was last landed on the rate, and that rate;
+        # and how many steps down in a row have changed nothing.
+        self._landed: tuple[float, float] | None = None
+        self._no_grip = 0
         # Asked whether an app is one the player wants figures kept for: the
         # window owns the preferences file and passes its answer in.
         self.ignores = None
@@ -1240,7 +1254,29 @@ class FrameLoop:
         self.display_cap = cfg.display_cap()
         return moved
 
-    def _note_frame_generation(self, ratio: float | None) -> str:
+    def _unhalve(self) -> str:
+        """Give the panel's own ceiling back after a run had halved it.
+
+        The switch is what asked for the half ceiling, so turning it off ends the
+        derivation with it: the panel's rate comes back, and the cap comes back
+        under it at once rather than climbing there a step at a time, because the
+        loop's own steps were measured against the half ceiling.
+        """
+        if not self._generated:
+            return ""
+        self._generated = False
+        self._generated_windows = 0
+        self._plain_windows = 0
+        moved = self._set_panel_rate(self._panel_hz)
+        if moved is not None:
+            self.applied = self._apply(moved)
+            self._previous = None
+            self._previous_busy = None
+        return ("frame generation compatibility is off: the ceiling is back to "
+                f"{self._panel_hz:g} Hz ({self.display_cap} FPS)")
+
+    def _note_frame_generation(self, ratio: float | None,
+                               share: float | None = None) -> str:
         """Halve the ceiling while the panel is shown twice what the game presents.
 
         Frame generation - DLSS 3, FSR 3, and the drivers' own interpolation -
@@ -1248,17 +1284,39 @@ class FrameLoop:
         the cap has to stay under is half the panel's. This is the one figure the
         run has to derive rather than read: the Display Hz box and the game's own
         display both name the panel, and neither knows the driver is doubling.
-        Two display changes per present is a signature an ordinary game does not
-        produce (1.00 on this machine's captures), and it has to hold for three
-        windows, because halving the ceiling on a misread costs half the frame
-        rate. A window between the two readings changes nothing.
+
+        Two readings say it. Two display changes per present is the first: a
+        signature an ordinary game does not produce (1.00 on this machine's
+        captures). The panel's own refresh can hide that one - with the screen at
+        144 Hz fed 103 FPS, the panel simply changes at its own rate and the
+        figure reads 1.39 (2026-12-09, wwm.exe with FSR generation on). So the
+        frames are asked as well: generation paces every other present inside
+        Present() to make room for the inserted one (see
+        frametimes.paced_share), and half a window spent waiting is the same
+        doubling read from the game instead of from the panel.
+
+        Either reading has to hold for three windows, because halving the ceiling
+        on a misread costs half the frame rate. A window between the readings
+        changes nothing.
+
+        None of this happens unless the player turned Frame Generation
+        Compatibility on: the half ceiling was measured worse than no cap at all
+        on 2026-12-09, so it is asked for rather than assumed. With the switch
+        off the rate on screen is the rate the cap is compared with, and a run
+        that had halved its ceiling gives it back.
         """
-        if not self._panel_hz or self.display_cap is None or ratio is None:
+        if not getattr(self.controller.cfg, "fg_compat", False):
+            return self._unhalve()
+        if not self._panel_hz or self.display_cap is None:
             return ""
-        if ratio >= frametimes.GENERATED_RATIO:
+        doubled = ratio is not None and ratio >= frametimes.GENERATED_RATIO
+        if not doubled and share is not None:
+            low, high = frametimes.DOUBLED_SHARE
+            doubled = low <= share <= high
+        if doubled:
             self._generated_windows += 1
             self._plain_windows = 0
-        elif ratio <= frametimes.PLAIN_RATIO:
+        elif ratio is not None and ratio <= frametimes.PLAIN_RATIO:
             self._generated_windows = 0
             self._plain_windows += 1
         else:
@@ -1427,6 +1485,51 @@ class FrameLoop:
         return (time.monotonic() - when < RESEED_QUIET_S
                 and abs(fps - rate) <= max(2.0, rate * 0.05))
 
+    def _land_below(self, rate: float, busy: float | None) -> int | None:
+        """The cap to write instead of walking down, when the cap has no grip.
+
+        The loop steps a cap down two FPS at a time, which finds the band when
+        the cap is the thing holding the frames back. A cap above the rate the
+        game reaches holds nothing: the card is the limit, so the rate and the
+        load do not move however far the number falls, and the walk spends a
+        minute or more at 100% busy before it can start to bite. The figure that
+        ends it is the one a run starts from - the rate placed in the band - so
+        it is written once instead, and the normal stepping carries on from a
+        number that does something.
+
+        What says the cap is not doing anything is the window, not the number: a
+        step down that leaves the rate where it was, with the card still pinned
+        at the top of the band, bought nothing. Two in a row is the answer. A
+        rate that moves with the cap is a cap doing its job, and the walk goes on
+        - which is what keeps this from fighting the raise the controller makes
+        when the card has room again.
+        """
+        cfg = self.controller.cfg
+        if not rate or not self.applied:
+            return None
+        if (busy is None or busy < cfg.high_usage
+                or self.applied <= rate * 1.02):
+            self._no_grip = 0
+            return None
+        previous = self._previous
+        flat = (previous is not None
+                and abs(rate - previous[1]) <= max(1.0, previous[1] * 0.02))
+        self._no_grip = self._no_grip + 1 if flat else 0
+        if self._no_grip < NO_GRIP_STEPS:
+            return None
+        target = self.controller.seed_cap(rate, busy)
+        if target >= self.applied:
+            return None
+        now = time.monotonic()
+        if self._landed is not None:
+            when, landed_rate = self._landed
+            if (now - when < LAND_QUIET_S
+                    and abs(rate - landed_rate) <= max(2.0, landed_rate * 0.05)):
+                return None
+        self._landed = (now, rate)
+        self._no_grip = 0
+        return target
+
     def _foreground_owner(self) -> tuple[str, str]:
         """Who the window in front belongs to, as one of three answers.
 
@@ -1565,6 +1668,13 @@ class FrameLoop:
         # The box's rate is the panel's again, so frame generation has to be
         # derived from it once more rather than inherited from the old numbers.
         self._panel_hz = cfg.display_hz
+        if not getattr(cfg, "fg_compat", False):
+            # The switch was turned off mid-run: the half ceiling is no longer one
+            # this run derives, so the panel's own rate is the ceiling again. The
+            # new numbers below bring the cap under it.
+            self._generated = False
+            self._generated_windows = 0
+            self._plain_windows = 0
         if self._generated and self._panel_hz:
             moved = self._set_panel_rate(self._panel_hz / 2.0)
         else:
@@ -1795,9 +1905,16 @@ class FrameLoop:
                 power = self.cap.read_power()
                 self.power.observe(power)
                 fps = stats.fps
+                # With frame generation on, the frames are the rate on screen and
+                # the cap is the rate the game renders: half of them. Every
+                # comparison with the cap below uses the rendered rate, and the
+                # log keeps the rate on screen, which is the one the player sees.
+                # One window of lag on the moment it is detected; the note below
+                # re-reads it in the window it is said in.
+                render = fps / 2.0 if self._generated else fps
                 corrected = False
                 if (self._background and self._background_target
-                        and fps > self._background_target * 1.25
+                        and render > self._background_target * 1.25
                         and not self._game_in_front()):
                     # The frames never fell to the background rate while another
                     # application is still the one in front: the cap is not being
@@ -1835,7 +1952,9 @@ class FrameLoop:
                 generated = ""
                 if not fired and not self._background and not corrected:
                     generated = self._note_frame_generation(
-                        getattr(stats, "present_ratio", None))
+                        getattr(stats, "present_ratio", None),
+                        getattr(stats, "present_share", None))
+                render = fps / 2.0 if self._generated else fps
                 # A cap at the driver's floor that the card is nowhere near pushing
                 # against did not come from this loop: it is what a background cap
                 # or a stopped run left in the driver. A binding cap can never show
@@ -1843,17 +1962,17 @@ class FrameLoop:
                 # here and repaired there.
                 now = time.monotonic()
                 foreign = (not self._background and not corrected
-                           and busy is not None and fps > 0
+                           and busy is not None and render > 0
                            and self.applied <= self.controller.cfg.min_cap
                            + self.controller.cfg.step
-                           and fps <= self.applied * 1.05
+                           and render <= self.applied * 1.05
                            and busy < self.controller.cfg.low_usage - 15
                            and now - self._repaired_at > 30.0)
                 if (self.memory is not None and not self._background
                         and not corrected and not foreign):
                     # A game behind the desktop is not a sample of this title's own
                     # envelope, and neither is a window capped by mistake.
-                    self.memory.observe(fps, power)
+                    self.memory.observe(render, power)
                 # Kept apart from the window's own note: the cap moving and the
                 # cap being ignored happen in the same window, and the step text
                 # used to replace the warning, which is the one line the player
@@ -1865,15 +1984,15 @@ class FrameLoop:
                 # while the game ran free is a cap that never reached the driver.
                 present_ms = None
                 if (not self._background and not corrected and self.applied
-                        and fps > self.applied * 1.3):
+                        and render > self.applied * 1.3):
                     present_ms = frametimes.present_delay_ms(own)
                 alarm = self._note_over_cap(
                     "", not self._background and not corrected and busy is not None
-                    and fps > self.applied * 1.3, present_ms)
+                    and render > self.applied * 1.3, present_ms)
                 if not self._background and not corrected and not fired:
                     # A cap that is a tenth off is not a menu and not a hitch: the
                     # frames are saying the driver never took it.
-                    alarm = self._merged(alarm, self._note_unheld(fps))
+                    alarm = self._merged(alarm, self._note_unheld(render))
                 note = background_note or tripwire_event
                 # p99/median says how ragged the window was; the controller uses
                 # it to refuse a raise into a stuttering scene.
@@ -1909,29 +2028,29 @@ class FrameLoop:
                                 f"to {self.applied}, re-seeding")
                         self._previous = None
                         self._previous_busy = None
-                elif self._reseed_pending and not fired and fps > 0:
+                elif self._reseed_pending and not fired and render > 0:
                     # A retarget released the cap to the ceiling for a title the
                     # loop had just switched to; this window was measured under it,
                     # so it is that game's own rate and the cap belongs just under
                     # it. Seeding beats walking down from the ceiling two FPS at a
                     # time, which is pinning - the one thing this must not do.
-                    reseed = self.controller.seed_cap(fps, busy)
+                    reseed = self.controller.seed_cap(render, busy)
                     self._reseed_pending = False
                     self.controller.note_external_cap(reseed)
                     self.applied = self._apply(reseed)
                     # The measuring window can be a loading screen, and then the
                     # rate is far above anything the cap can be: say so instead of
                     # quoting 3883 FPS as if it had been applied (2026-12-06).
-                    measured = f"{fps:.0f} FPS"
-                    if self.display_cap and fps > self.display_cap:
+                    measured = f"{render:.0f} FPS"
+                    if self.display_cap and render > self.display_cap:
                         measured += f", above the {self.display_cap} ceiling"
                     note = f"cap -> {self.applied} (seeded from {measured})"
                     self._previous = None
                     self._previous_busy = None
                 elif (not fired and self.display_cap
-                        and fps > self.applied * 1.5
-                        and self.controller.seed_cap(fps, busy) > self.applied
-                        and not self._reseed_repeats(fps)):
+                        and render > self.applied * 1.5
+                        and self.controller.seed_cap(render, busy) > self.applied
+                        and not self._reseed_repeats(render)):
                     # The cap is stale, not wrong: a loading screen had driven it
                     # to the floor and the game then delivered 985 FPS, while the
                     # loop climbed two FPS at a time and took fifteen seconds to
@@ -1941,11 +2060,11 @@ class FrameLoop:
                     # cap instead, which escalates to one rewrite and a sentence
                     # that says the cap is not in force, rather than a write every
                     # other second (2026-12-06).
-                    reseed = self.controller.seed_cap(fps, busy)
-                    self._reseeded = (time.monotonic(), fps)
+                    reseed = self.controller.seed_cap(render, busy)
+                    self._reseeded = (time.monotonic(), render)
                     self.controller.note_external_cap(reseed)
                     self.applied = self._apply(reseed)
-                    note = (f"cap -> {self.applied} (frame rate was {fps:.0f}, "
+                    note = (f"cap -> {self.applied} (frame rate was {render:.0f}, "
                             "well above the cap)")
                 elif not fired and self._unheld_windows:
                     # The cap is not in force, so this window is not a measurement
@@ -1957,10 +2076,25 @@ class FrameLoop:
                     # is really in force.
                     note = note or f"cap {self.applied} is not in force: not stepping"
                 elif not fired:
-                    new_cap = self.controller.update(None, fps, busy=busy,
+                    new_cap = self.controller.update(None, render, busy=busy,
                                                      hitches=stats.hitches, stalls=stats.stalls,
                                                      spread=spread)
-                    if new_cap is not None:
+                    # A step down is only a step when the cap is under the rate
+                    # the game reaches; above it the walk changes nothing and
+                    # the number is landed on the rate instead (see _land_below).
+                    landed = (self._land_below(render, busy)
+                              if new_cap is not None and new_cap < self.applied
+                              else None)
+                    if landed is not None:
+                        was = self.applied
+                        self.controller.note_external_cap(landed)
+                        self.applied = self._apply(landed)
+                        note = (f"cap {was} held nothing at {render:.0f} FPS: "
+                                f"-> {self.applied}, just under the rate the "
+                                "card reaches, in one step")
+                        self._previous = None
+                        self._previous_busy = None
+                    elif new_cap is not None:
                         if busy is not None and self.memory is not None:
                             # Where the step happened is where this title's band
                             # belongs, so the band calibrates itself from use: no
@@ -1990,7 +2124,7 @@ class FrameLoop:
                     # never a step: the cap it is under is already doing nothing.
                     note = self._merged(note, generated)
                     note = self._merged(note, self._note_self_limited(
-                        fps, busy, spread))
+                        render, busy, spread))
                 note = self._merged(note, alarm)
                 # A cap that survives several clean windows is one this title can
                 # be held at, and the one it was held at for most of the run is
@@ -2002,7 +2136,7 @@ class FrameLoop:
                 if (not fired and not self._background and not corrected
                         and not foreign and self.memory is not None
                         and self.applied
-                        and fps <= self.applied * HELD_MARGIN):
+                        and render <= self.applied * HELD_MARGIN):
                     # A window the cap did not hold is not where this title
                     # settled. On 2026-12-08 an inert cap left wwm.exe running
                     # free for a whole session and the loop remembered 138 from
@@ -2019,7 +2153,7 @@ class FrameLoop:
                         if settled is not None and self.memory.note_settled(settled):
                             self.memory.save()
                 if not self._background and not corrected:
-                    self._previous = (self.applied, stats.fps)
+                    self._previous = (self.applied, render)
                     self._previous_busy = busy
                 columns = None
                 if not self._columns_logged:

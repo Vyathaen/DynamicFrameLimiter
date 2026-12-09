@@ -301,6 +301,13 @@ def _apply_dark(root: tk.Misc, accent: dict | None = None) -> ttk.Style:
     _restyle(style, "Card.TCheckbutton", background=DARK_PANEL,
              foreground=DARK_TEXT, focuscolor=DARK_PANEL,
              indicatorbackground=DARK_FIELD, indicatorforeground=tint["accent"])
+    # The same switch at the caption's size, for the one that sits in a section
+    # caption row: a 9pt checkbutton is a few pixels taller than an 8pt caption
+    # and would push every card under it down.
+    _restyle(style, "Small.TCheckbutton", background=DARK_BG,
+             foreground=DARK_TEXT, focuscolor=DARK_BG,
+             indicatorbackground=DARK_FIELD, indicatorforeground=tint["accent"],
+             font=("Segoe UI", 8))
     _restyle(style, "TEntry", fieldbackground=DARK_FIELD, foreground=DARK_TEXT,
              bordercolor=DARK_BORDER, lightcolor=DARK_FIELD,
              darkcolor=DARK_FIELD, insertcolor=DARK_TEXT, padding=(5, 3),
@@ -335,11 +342,12 @@ def _apply_dark(root: tk.Misc, accent: dict | None = None) -> ttk.Style:
                       foreground=[("disabled", DARK_DIM)])
         except tk.TclError:
             pass
-    for name in ("TCheckbutton", "Card.TCheckbutton"):
+    for name in ("TCheckbutton", "Small.TCheckbutton", "Card.TCheckbutton"):
         try:
             style.map(name,
                       background=[("active",
-                                   DARK_BG if name == "TCheckbutton"
+                                   DARK_BG if name in ("TCheckbutton",
+                                                       "Small.TCheckbutton")
                                    else DARK_PANEL)],
                       indicatorbackground=[("selected", tint["deep"])])
         except tk.TclError:
@@ -1020,6 +1028,19 @@ class App(tk.Tk):
         # measured. A box that can only be set wrong is not a setting.
         self._update_ceiling()
 
+        # Frame generation compatibility: off unless the player asked for it,
+        # because the half ceiling only belongs there when the frames are really
+        # generated. It sits in the section's caption row - the only height there
+        # is - so the panel does not get taller for one switch.
+        self.fg_compat_on = tk.BooleanVar(
+            value=bool(self.prefs.global_profile()["fg_compat"]))
+        fg_head = self._heads.get("Adaptive control")
+        if fg_head is not None:
+            ttk.Checkbutton(fg_head, text="Frame Generation Compatibility",
+                            variable=self.fg_compat_on,
+                            style="Small.TCheckbutton",
+                            command=self._fg_compat_changed).pack(side="right")
+
         # -- actions -------------------------------------------------------
         actions = tk.Frame(self, background=DARK_BG)
         actions.pack(fill="x", padx=14, pady=(10, 0))
@@ -1358,6 +1379,8 @@ class App(tk.Tk):
             # rendering behind another window, not part of the adaptive loop.
             background_fps=(background if self.background_on.get()
                             and background > 0 else None),
+            # Frame generation compatibility, off unless the player turned it on.
+            fg_compat=bool(self.fg_compat_on.get()),
         )
         if cfg.background_fps is not None and cfg.background_fps < 0:
             raise ValueError("background cap must be 0 or more")
@@ -1535,6 +1558,7 @@ class App(tk.Tk):
             "background_enabled": bool(self.background_on.get()),
             "background_fps": max(0, fps),
             "display_hz": hz if hz > 20.0 else 0.0,
+            "fg_compat": bool(self.fg_compat_on.get()),
         })
         self.prefs.save()
 
@@ -1625,6 +1649,16 @@ class App(tk.Tk):
         self._save_prefs()
         self._push_settings("background")
 
+    def _fg_compat_changed(self) -> None:
+        """The frame-generation switch.
+
+        Saved for the next start, and handed to a run that is already going: a
+        switch that only took effect on the next start reads as a switch that does
+        not work, and this one changes the ceiling a run is holding.
+        """
+        self._save_prefs()
+        self._push_settings("fg_compat")
+
     def _push_settings(self, what: str) -> None:
         """Hand the numbers on screen to a cap that is already running.
 
@@ -1633,7 +1667,11 @@ class App(tk.Tk):
         driver: it hands the numbers over and the loop thread, which owns the
         driver for the length of the run, takes them at its next window.
         """
-        if what == "background":
+        if what == "fg_compat":
+            on = bool(self.fg_compat_on.get())
+            phrase = ("frame generation compatibility on" if on
+                      else "frame generation compatibility off")
+        elif what == "background":
             fps = self._background_fps()
             phrase = f"background cap {fps} FPS" if fps else "background cap off"
         else:
@@ -1642,7 +1680,9 @@ class App(tk.Tk):
             # Nothing is running off these numbers yet, so the next start is
             # where they land. Saying which beats a setting that is saved and
             # appears to have done nothing at all.
-            if what == "background":
+            if what == "fg_compat":
+                self.status_var.set(f"{phrase} saved; the next start uses it")
+            elif what == "background":
                 self.status_var.set(f"{phrase} saved; the next start uses it")
             else:
                 ceiling = self._ceiling()
@@ -1664,6 +1704,15 @@ class App(tk.Tk):
             self.controller.cfg = cfg
         ceiling = cfg.display_cap()
         self._log_line(f"{phrase} taken; the run takes it from the next window")
+        if what == "fg_compat":
+            self._log_line(
+                "the ceiling halves while frames are generated" if on
+                else "the panel's rate is the ceiling again")
+            self.status_var.set(
+                f"{phrase} taken; "
+                + ("the ceiling halves while frames are generated" if on
+                   else "the panel's rate is the ceiling"))
+            return
         if what == "background":
             self.status_var.set(f"{phrase} taken; the cap is back to the "
                                 "loop's own figure from the next window")
