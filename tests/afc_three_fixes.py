@@ -107,7 +107,7 @@ applied, note = loop._background_cap(30)
 check("one game read hands the cap back at once",
       not loop._background and applied == 120, f"{applied} {note}")
 check("...and the window says which read did it",
-      note == "foreground: cap -> 120", note)
+      note == "foreground: frame limit -> 120", note)
 check("...and hold it there for a while",
       loop._background_hold_until > time.monotonic(),
       str(loop._background_hold_until))
@@ -186,7 +186,7 @@ check("a new episode escalates again", fake.writes == [138, 138], str(fake.write
 loop, fake = make_loop(138)
 quick = [loop._note_over_cap("", True, 0.05) for _ in range(4)]
 check("frames nothing is holding escalate after four windows",
-      any("presented above the cap" in note and "0.05 ms" in note
+      any("presented above the frame limit" in note and "0.05 ms" in note
           for note in quick), str(quick))
 check("...with exactly one write", fake.writes == [138], str(fake.writes))
 

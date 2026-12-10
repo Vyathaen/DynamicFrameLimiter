@@ -6,8 +6,8 @@ editing the global profile moves every game that has never disagreed with it,
 while a value set for one game is never overwritten by a later global edit.
 
 Nothing here is a tuning knob for the loop: the profile holds the preferences a
-player actually owns - the background cap and the panel rate - so a wrong value
-can never reach the closed-loop controller.
+player actually owns - the background cap and whether the game generates
+frames - so a wrong value can never reach the closed-loop controller.
 """
 from __future__ import annotations
 
@@ -22,7 +22,9 @@ PREFS_PATH = DATA_DIR / "preferences.json"
 # Only these may be overridden per game. The list is short on purpose: it is the
 # settings that differ because of what is being played, not because of how the
 # loop should behave.
-PROFILE_KEYS = ("background_enabled", "background_fps", "display_hz")
+# The panel rate is deliberately not one of them: a game runs on the display it
+# is played on, so the rate belongs to the machine and to the global profile.
+PROFILE_KEYS = ("background_enabled", "background_fps", "fg_compat")
 
 STARTUP_KEYS = ("with_windows", "start_cap", "start_in_tray",
                 "minimise_to_tray", "close_to_tray", "auto_update")
@@ -115,12 +117,10 @@ def _load(path: Path) -> dict:
         for key in PROFILE_KEYS:
             if key not in entry:
                 continue
-            if key in ("background_enabled",):
+            if key in ("background_enabled", "fg_compat"):
                 clean[key] = bool(entry[key])
-            elif key == "background_fps":
-                clean[key] = int(_number(entry[key], DEFAULT_GLOBAL[key]))
             else:
-                clean[key] = _number(entry[key], DEFAULT_GLOBAL[key])
+                clean[key] = int(_number(entry[key], DEFAULT_GLOBAL[key]))
         games[str(name).strip().lower()] = clean
 
     # Apps the player has said are not to be profiled: an app that was followed

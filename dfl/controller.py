@@ -271,7 +271,7 @@ class AdaptiveConfig:
     usage_margin: float = 2.0
 
     def display_cap(self) -> int | None:
-        """The highest cap every frame of which this panel shows, or None."""
+        """The highest frame limit every frame of which this panel shows, or None."""
         hz = self.display_hz
         if not hz or hz <= 20.0 or not 0.5 <= self.display_share <= 1.0:
             return None
@@ -726,7 +726,7 @@ class AdaptiveController:
         return moved
 
     def note_external_cap(self, cap: int) -> None:
-        """Adopt a cap set from outside (manual control) without stepping it."""
+        """Adopt a frame limit set from outside (manual control) without stepping it."""
         self.cap = self._clamp(cap)
         self._since = time.monotonic()
         self._light = 0

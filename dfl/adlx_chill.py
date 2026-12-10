@@ -90,15 +90,15 @@ ANTI_LAG_PATH = DATA_DIR / "anti_lag_cleared.flag"
 
 
 def note_anti_lag_cleared() -> None:
-    """Remember that the cap turned Anti-Lag off, so a restore can give it back."""
+    """Remember that the frame limit turned Anti-Lag off, so a restore can give it back."""
     try:
-        ANTI_LAG_PATH.write_text("the cap turned Anti-Lag off\n", encoding="utf-8")
+        ANTI_LAG_PATH.write_text("the frame limit turned Anti-Lag off\n", encoding="utf-8")
     except OSError:
         pass  # a restore that cannot know is the behaviour this replaces
 
 
 def anti_lag_cleared() -> bool:
-    """Whether the cap is holding Anti-Lag's setting for the player."""
+    """Whether the frame limit is holding Anti-Lag's setting for the player."""
     try:
         return ANTI_LAG_PATH.exists()
     except OSError:
@@ -348,7 +348,7 @@ class ChillCap:
             return None
 
     def set_anti_lag(self, enabled: bool) -> None:
-        """Ask the driver for Anti-Lag, best effort: it is not the cap."""
+        """Ask the driver for Anti-Lag, best effort: it is not the frame limit."""
         if self._antilag is None:
             return
         try:
@@ -386,7 +386,7 @@ class ChillCap:
             # than thirty silent seconds at the wrong frame rate.
             if not self._chill.IsEnabled():
                 raise AdlxError(
-                    "the driver will not enable Radeon Chill, which is the cap: "
+                    "the driver will not enable Radeon Chill, which is the frame limit: "
                     "it does not run alongside Radeon Anti-Lag or Radeon Boost, "
                     "so turn those off in AMD Software")
 
@@ -521,7 +521,7 @@ class ChillCap:
         return ordered[len(ordered) // 2]
 
     def read_power(self) -> float | None:
-        """Board power in watts, useful when a card is limited by its power cap."""
+        """Board power in watts, useful when a card is limited by its power budget."""
         if self._perf is None:
             return None
         metrics = self._perf.GetCurrentGPUMetrics(self._gpu)

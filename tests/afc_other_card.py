@@ -97,9 +97,9 @@ check("and it says it is unused",
       "unused" in window.other_label.cget("text").lower(),
       window.other_label.cget("text"))
 check("the line is on screen", window.other_label.winfo_ismapped())
-check("the log says which card is not used and where the cap is",
+check("the log says which card is not used and where the frame limit is",
       "not used: NVIDIA GeForce RTX 4060" in log_text(window)
-      and "the cap is on AMD Radeon RX 7900 XTX" in log_text(window),
+      and "the frame limit is on AMD Radeon RX 7900 XTX" in log_text(window),
       log_text(window).strip().splitlines()[-2:])
 check("the log still records the choice",
       "limiter: AMD Radeon RX 7900 XTX - discrete adapter" in log_text(window))

@@ -289,7 +289,7 @@ def _round_trip(api, session, profile, names: dict[int, str], say) -> None:
             tail = "" if after is not None else f"  ({_status(after_code)})"
             say(f"  wrote {target}, reads back {seen}{tail}")
             moved = after == target
-            say("  the cap moved" if moved else "  the cap did not move")
+            say("  the frame limit moved" if moved else "  the frame limit did not move")
     except Exception as exc:  # noqa: BLE001 - the restore below matters more
         say(f"  write failed: {exc}")
     finally:
@@ -313,11 +313,11 @@ def _round_trip(api, session, profile, names: dict[int, str], say) -> None:
             + ("  - the profile is as it was"
                if kept else "  - THE PROFILE WAS NOT PUT BACK"))
         if moved and kept:
-            say("  round-trip: ok, the cap moves and goes back")
+            say("  round-trip: ok, the frame limit moves and goes back")
         elif moved:
-            say("  round-trip: the cap moves, but the restore did not hold")
+            say("  round-trip: the frame limit moves, but the restore did not hold")
         else:
-            say("  round-trip: the cap did not move")
+            say("  round-trip: the frame limit did not move")
 
 
 class _Nvapi:

@@ -3,6 +3,61 @@
 Every version, newest first. The notes on each GitHub release are an excerpt of
 this file.
 
+## 0.3.4
+
+- **The panel opens at once from the tray.** The window read what other
+  threads sent once every half second, so a click on the tray icon waited for
+  that tick before anything moved. A tray click now puts the panel on screen in
+  about 80 ms. A hotkey press and every line a run reports use the same queue,
+  so they arrive at once too.
+- **The profile list is part of the panel.** The list opened a second window
+  over everything. Click **MANAGE PROFILES**, above the profiles card, and the
+  log card becomes the list of every saved profile. Click the same caption
+  again and the log comes back. The page is no taller than the log it replaces,
+  so the window keeps its size, and on a short screen it gives way line by
+  line, as the log does.
+- **The list is two lists.** **LEARNED** holds every app DFL has a profile for,
+  saved or found by itself. **IGNORED** holds the apps you told it to leave
+  alone. The two words sit in the card's caption row, so they cost the panel no
+  height, and the list on screen is the one in colour. An ignored app is never
+  mixed into the learned list.
+- **A profile saves itself.** The profile form has no Save button: click a
+  switch or leave the number's box and the change is written. An ignored app's
+  switches are frozen, and **Stop ignoring** is the way back.
+- **The profile form names its own switches.** They read **Background frame
+  limit**, with the number it sets beside it, and **Frame generation
+  compatibility**: the panel's words, each with a capital letter. The list under
+  them shows whole rows only, so a short card never leaves a line of text half
+  drawn at its bottom edge.
+- **Frame Generation Compatibility is per game.** A profile carries the switch
+  now, so a game that generates frames starts with the half ceiling and the next
+  game starts as it was left.
+- **Descriptions are hover hints.** The grey sentence beside a setting is gone:
+  rest the pointer on the switch, the box or the button and it says the same
+  words. Every control has one now, including the frame generation switch and all
+  six start-up toggles. The panel is 56 px shorter for it at 96%. A hint opens
+  after 200 ms, and each one is a short sentence that says what the control does.
+- **Every word in the app says frame limit, not cap.** The reading is now
+  **Active limit**, the switch is **Power-saving background limit**, the line
+  beside Display Hz reads "frame limit 138 FPS", and the log and status line
+  follow: "144 FPS, busy 40%, frame limit 138", "starting the frame limit",
+  "the frame limit is not holding". The session log's own field names are
+  unchanged, so older logs still read the same way.
+- **A game's background cap no longer reaches the global one.** The panel is
+  filled from the profile of the game in front, and closing the window wrote
+  those values back into the global profile. Only a value the player changed in
+  the panel is written now.
+- **No panel rate per profile.** A game runs on the display it is played on, so
+  the rate is one fact about the machine: it lives in the panel and in the global
+  profile alone. An older profile that carried a rate loads without it.
+- **The log keeps its place.** A new line put the log back at its first entry,
+  so reading an older message was impossible while a run was writing. The box
+  adds the line where it belongs, and still stops at 500.
+- **Record comparison gives the cap back.** When DFL was running before Record
+  comparison, closing the comparison starts it again; it used to leave it
+  stopped.
+- **The window no longer flashes white** when it is opened from the tray icon.
+
 ## 0.3.2
 
 - **Frame generation is a switch, and it is off.** Watching for generated frames

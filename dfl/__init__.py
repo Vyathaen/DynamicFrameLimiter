@@ -5,7 +5,7 @@ process hook, so changing it does not hitch the game the way an RTSS profile
 reload does.
 """
 
-__version__ = "0.3.2"
+__version__ = "0.3.4"
 
 # One name, used by the window title, the command line and the folder holding the
 # learned figures and the settings snapshot. The app has been called

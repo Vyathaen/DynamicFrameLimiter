@@ -633,7 +633,7 @@ def poll_tripwire(cap, controller, drop_percent: float, window: float,
                     controller.note_external_cap(applied)
                     fired = True
                     reason = f"FPS {fps_now:.0f} vs {previous_fps:.0f}"
-                    message = (f"tripwire: {reason} -> cap {applied} "
+                    message = (f"tripwire: {reason} -> frame limit {applied} "
                                f"after {time.monotonic() - started:.2f}s")
         # Poll faster than the driver's 250 ms counter refresh, so the tripwire
         # adds no quantisation of its own.
@@ -988,7 +988,7 @@ class FrameLoop:
         notes: list[str] = []
         if getattr(self.cap, "write_took_anti_lag", False):
             notes.append("Radeon Anti-Lag was on: the driver cannot run it with the "
-                         "cap, so it is off while the cap runs and comes back when "
+                         "frame limit, so it is off while the frame limit runs and comes back when "
                          "it stops")
         return notes
 
@@ -1113,7 +1113,7 @@ class FrameLoop:
         if self.on_retarget is not None:
             self.on_retarget(name)
         return (f"now following {name} (no frames came from {old}); "
-                f"cap -> {self.applied} until it is measured")
+                f"frame limit -> {self.applied} until it is measured")
 
     # -- foreground -------------------------------------------------------
     def _background_cap(self, applied: int) -> tuple[int, str]:
@@ -1149,7 +1149,7 @@ class FrameLoop:
             # misread (2026-12-06, 30 <-> 111 FPS with the switch off).
             if self._background:
                 self._resume_foreground()
-                return self.applied, f"background cap off: cap -> {self.applied}"
+                return self.applied, f"background limit off: frame limit -> {self.applied}"
             return applied, ""
         owner, foreground = self._foreground_owner()
         game = self.process_name.lower()
@@ -1171,7 +1171,7 @@ class FrameLoop:
                 self._background_hold_until = (time.monotonic()
                                                + BACKGROUND_HOLD_S)
                 self._resume_foreground()
-                return self.applied, f"foreground: cap -> {self.applied}"
+                return self.applied, f"foreground: frame limit -> {self.applied}"
             return applied, ""
         if not process_running(game):
             # The followed game has closed. The cap in force is owed to it, and a
@@ -1195,7 +1195,7 @@ class FrameLoop:
             self._previous = None
             self._previous_busy = None
             return self.applied, (f"{self.process_name} has closed: "
-                                  f"cap -> {self.applied}")
+                                  f"frame limit -> {self.applied}")
         if self._background_off:
             # Three background caps in a row that the driver never applied: it
             # is not going to hold one now, and writing it again every few
@@ -1228,10 +1228,10 @@ class FrameLoop:
         self.applied = self._apply(target)
         self._previous = None
         self._previous_busy = None
-        return self.applied, f"background: cap -> {self.applied} ({foreground})"
+        return self.applied, f"background: frame limit -> {self.applied} ({foreground})"
 
     def _apply(self, target: int) -> int:
-        """Write the dynamic cap."""
+        """Write the dynamic frame limit."""
         self.applied = self.cap.apply_cap(target)
         return self.applied
 
@@ -1383,7 +1383,7 @@ class FrameLoop:
             return ""
         self._limited_said = True
         return (f"{self.process_name} is holding {fps:.0f} FPS by itself with the "
-                f"GPU at {busy:.0f}%: the cap at {self.applied} has nothing to "
+                f"GPU at {busy:.0f}%: the frame limit at {self.applied} has nothing to "
                 "steer")
 
     def _learned_cap(self) -> int | None:
@@ -1461,11 +1461,11 @@ class FrameLoop:
         seconds = int(round(float(getattr(self, "_over_cap", 0))))
         if present_ms is not None and present_ms < frametimes.LIMITER_PRESENT_MS:
             why = (f"nothing was waiting inside Present ({present_ms:.2f} ms), so "
-                   "the cap never reached the driver")
+                   "the frame limit never reached the driver")
         else:
             why = f"the driver reports {self.applied} set"
         written = self._reassert_cap()
-        return (f"{self.process_name} presented above the cap for {seconds} s "
+        return (f"{self.process_name} presented above the frame limit for {seconds} s "
                 f"with {why}, so it is not in force: {written}")
 
     def _reseed_repeats(self, fps: float) -> bool:
@@ -1583,7 +1583,7 @@ class FrameLoop:
             # - menus are allowed to run wild (2026-12-06).
             return (f"the driver holds {self.applied} and {self.process_name} "
                     "presented frames above it on its own menu or loading path - "
-                    "menus are not gameplay, so the cap is left as it is")
+                    "menus are not gameplay, so the frame limit is left as it is")
         return self._reassert_cap()
 
     def _note_unheld(self, fps: float) -> str:
@@ -1623,11 +1623,11 @@ class FrameLoop:
             # of the run: the honest answer is that this game's own profile owns
             # the setting, which no write from here can get past.
             self._unheld_off = True
-            return (f"the {self.applied} cap keeps being taken back while "
+            return (f"the {self.applied} frame limit keeps being taken back while "
                     f"{self.process_name} runs at {fps:.0f} FPS: this game's own "
-                    "AMD Software profile owns Radeon Chill for it, and the cap "
+                    "AMD Software profile owns Radeon Chill for it, and the frame limit "
                     "cannot be written past that")
-        return (f"the {self.applied} cap is not holding ({fps:.0f} FPS): "
+        return (f"the {self.applied} frame limit is not holding ({fps:.0f} FPS): "
                 + self._reassert_cap())
 
     def _reassert_cap(self) -> str:
@@ -1642,14 +1642,14 @@ class FrameLoop:
         try:
             self._apply(self.applied)
         except Exception as exc:  # noqa: BLE001 - a refused write is a note, not a stop
-            return f"the driver refused the cap again: {exc}"
+            return f"the driver refused the frame limit again: {exc}"
         # The write reports what it had to clear, because it is the write that
         # asked: Anti-Lag taking the slot is a different fault from a cap that
         # quietly stopped, and only the write knows which this was.
         if getattr(self.cap, "write_took_anti_lag", False):
-            return ("Radeon Anti-Lag had taken its place: turned off again, cap "
+            return ("Radeon Anti-Lag had taken its place: turned off again, frame limit "
                     f"back at {self.applied}")
-        return f"written again, cap back at {self.applied}"
+        return f"written again, frame limit back at {self.applied}"
 
     def request_config(self, cfg) -> None:
         """Ask for new numbers; this thread takes them at its next window."""
@@ -1693,7 +1693,7 @@ class FrameLoop:
             self._apply(moved)
 
     def _resume_foreground(self) -> None:
-        """Give the dynamic cap back when the game is the one in front again."""
+        """Give the dynamic frame limit back when the game is the one in front again."""
         self._background = False
         self._background_seen = 0
         self._background_name = ""
@@ -1857,7 +1857,7 @@ class FrameLoop:
                                 now - started_at, 0.0, None, None, self.applied,
                                 0,
                                 f"{self.process_name} has been closed for "
-                                f"{GONE_WAIT_S / 60.0:g} minutes: cap -> "
+                                f"{GONE_WAIT_S / 60.0:g} minutes: frame limit -> "
                                 f"{self.applied}, stopping", False, True))
                             break
                         else:
@@ -2002,15 +2002,15 @@ class FrameLoop:
                     # The cap in force is ours, not the loop's: a game behind the
                     # desktop says nothing about where this title's cap belongs.
                     if corrected and self._background_off:
-                        note = ("the background cap is not being applied here: "
-                                f"left off, cap -> {self.applied}")
+                        note = ("the background limit is not being applied here: "
+                                f"left off, frame limit -> {self.applied}")
                     elif corrected:
-                        note = (f"background cap did not hold at "
+                        note = (f"background limit did not hold at "
                                 f"{self._background_target}")
                         if self.applied != self._background_target:
-                            note += f": cap -> {self.applied}"
+                            note += f": frame limit -> {self.applied}"
                     else:
-                        note = background_note or f"background cap {self.applied}"
+                        note = background_note or f"background limit {self.applied}"
                     self._previous = None
                     self._previous_busy = None
                 elif foreign:
@@ -2024,7 +2024,7 @@ class FrameLoop:
                         self.controller.note_external_cap(ceiling)
                         self.applied = self._apply(ceiling)
                         self._reseed_pending = True
-                        note = (f"cap {was} did not come from this loop: released "
+                        note = (f"frame limit {was} did not come from this loop: released "
                                 f"to {self.applied}, re-seeding")
                         self._previous = None
                         self._previous_busy = None
@@ -2044,7 +2044,7 @@ class FrameLoop:
                     measured = f"{render:.0f} FPS"
                     if self.display_cap and render > self.display_cap:
                         measured += f", above the {self.display_cap} ceiling"
-                    note = f"cap -> {self.applied} (seeded from {measured})"
+                    note = f"frame limit -> {self.applied} (seeded from {measured})"
                     self._previous = None
                     self._previous_busy = None
                 elif (not fired and self.display_cap
@@ -2064,8 +2064,8 @@ class FrameLoop:
                     self._reseeded = (time.monotonic(), render)
                     self.controller.note_external_cap(reseed)
                     self.applied = self._apply(reseed)
-                    note = (f"cap -> {self.applied} (frame rate was {render:.0f}, "
-                            "well above the cap)")
+                    note = (f"frame limit -> {self.applied} (frame rate was {render:.0f}, "
+                            "well above the frame limit)")
                 elif not fired and self._unheld_windows:
                     # The cap is not in force, so this window is not a measurement
                     # of where it belongs: the card is saturated by frames the cap
@@ -2074,7 +2074,7 @@ class FrameLoop:
                     # (2026-12-08: 50 -> 37 over one stolen cap). The rewrite above
                     # answers this window; the next one measures under a cap that
                     # is really in force.
-                    note = note or f"cap {self.applied} is not in force: not stepping"
+                    note = note or f"frame limit {self.applied} is not in force: not stepping"
                 elif not fired:
                     new_cap = self.controller.update(None, render, busy=busy,
                                                      hitches=stats.hitches, stalls=stats.stalls,
@@ -2089,7 +2089,7 @@ class FrameLoop:
                         was = self.applied
                         self.controller.note_external_cap(landed)
                         self.applied = self._apply(landed)
-                        note = (f"cap {was} held nothing at {render:.0f} FPS: "
+                        note = (f"frame limit {was} held nothing at {render:.0f} FPS: "
                                 f"-> {self.applied}, just under the rate the "
                                 "card reaches, in one step")
                         self._previous = None
@@ -2104,7 +2104,7 @@ class FrameLoop:
                             elif new_cap > self.applied:
                                 self.memory.note_cool(busy)
                         self.applied = self._apply(new_cap)
-                        note = f"cap -> {self.applied}"
+                        note = f"frame limit -> {self.applied}"
                         pred = self.controller.last_prediction
                         # Only mention the trend when it is what crossed the band;
                         # printing it on every step made the log look like the trend

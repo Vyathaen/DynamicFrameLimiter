@@ -137,15 +137,20 @@ when a run starts, and any log you asked for.
   generated, because the cap limits the frames the game renders and the driver
   shows twice as many. With it off, the rate on screen is the rate the cap is
   compared with.
-- **Hotkey** — `Home` by default, and it starts and stops the cap from inside the
-  game. Click the Hotkey button and press the key you want to change it.
-- **Profiles** — the panel rate and the power-saving background cap are per game.
-  A game's own saved values always win over the global ones. **manage profiles**
-  in the Profiles caption lists every saved profile, so one can be read and
-  changed before its game is started, and an app the loop learned about by
-  following it by accident can be ignored.
-- **Power-saving background cap** — an optional, independent cap for when the game
-  is rendering behind another window. It is separate from DFL and
+- **Hotkey** — `Home` by default, and it starts and stops the frame limit from
+  inside the game. Click the Hotkey button and press the key you want to change
+  it.
+- **Profiles** — the power-saving background limit and Frame Generation
+  Compatibility are per game. The panel rate is global: a game runs on the
+  display it is played on. A game's own saved values always win over the global
+  ones. Click **MANAGE PROFILES**, above the profiles card, and the log card
+  becomes the profiles page. It has two lists: **LEARNED**, every app DFL has a
+  profile for, and **IGNORED**, the apps you told it to leave alone. A change is
+  saved as you make it, so there is no Save button; an ignored app's switches
+  are frozen until you press **Stop ignoring**. Click the MANAGE PROFILES
+  caption again to put the log back. Nothing opens in a second window.
+- **Power-saving background limit** — an optional, independent frame limit for
+  when the game is rendering behind another window. It is separate from DFL and
   either works without the other.
 - **Record comparison** — measures the same game twice, once as you have it set up
   and once with DFL steering, and draws both as frame-time graphs.

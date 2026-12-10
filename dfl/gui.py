@@ -70,11 +70,11 @@ except ImportError:  # pragma: no cover - the app is Windows-only
 EXPLAINER = (
     "This app holds your frame rate at the highest your graphics card can keep "
     "up right now, and no higher. It never picks one fixed number: it watches "
-    "how loaded the card is and moves the cap with the scene, letting the frame "
-    "rate rise towards your monitor's limit when there is room, and giving back "
-    "only as much as it must when the game gets heavier. Aiming there is what "
-    "keeps frames arriving on time, so the motion stays smooth without the "
-    "input delay of a fully loaded GPU."
+    "how loaded the card is and moves the frame limit with the scene, letting "
+    "the rate rise towards your monitor's limit when there is room, and giving "
+    "back only as much as it must when the game gets heavier. Aiming there is "
+    "what keeps frames arriving on time, so the motion stays smooth without the "
+    "delay of a fully loaded GPU."
 )
 
 # Two facts that decide whether the numbers can be trusted: the driver's own
@@ -84,8 +84,8 @@ EXPLAINER = (
 # latency-reduction one exclude each other, which the player has to know before
 # blaming the cap for it.
 WARNING = (
-    "\u26a0 While the cap runs, AMD Anti-Lag is switched off by the driver, and "
-    "turning Anti-Lag back on stops the cap."
+    "\u26a0 While the frame limit runs, the driver turns AMD Anti-Lag off. "
+    "Turning Anti-Lag back on stops the frame limit."
 )
 
 
@@ -106,6 +106,11 @@ BEEP_START = ((660, 140), (990, 170))
 BEEP_END = ((990, 150), (780, 150), (560, 230))
 
 POLL_MS = 500
+# How often the queue is looked at while nothing else is due. The tray and the
+# hotkey arrive on other threads and used to wait for the next tick: half a
+# second is a window that is slow to open, and this makes it 40 ms
+# (2026-12-10). An empty queue is one method call.
+WAKE_MS = 40
 # How often an idle window looks for a game to start the cap for. Two seconds is
 # soon enough that the cap is there before the first seconds of play are gone,
 # and slow enough that the poll costs nothing worth counting.
@@ -301,6 +306,12 @@ def _apply_dark(root: tk.Misc, accent: dict | None = None) -> ttk.Style:
     _restyle(style, "Card.TCheckbutton", background=DARK_PANEL,
              foreground=DARK_TEXT, focuscolor=DARK_PANEL,
              indicatorbackground=DARK_FIELD, indicatorforeground=tint["accent"])
+    # The same switch on the log's own surface, for the profile page that takes
+    # the log's place: a switch drawn for a card is a lighter rectangle there.
+    _restyle(style, "Log.TCheckbutton", background=DARK_LOG,
+             foreground=DARK_TEXT, focuscolor=DARK_LOG,
+             indicatorbackground=DARK_FIELD, indicatorforeground=tint["accent"],
+             font=("Segoe UI", 8))
     # The same switch at the caption's size, for the one that sits in a section
     # caption row: a 9pt checkbutton is a few pixels taller than an 8pt caption
     # and would push every card under it down.
@@ -428,6 +439,91 @@ RECORD_ROWS = ("Average FPS", "1% low (avg FPS)", "0.1% low (avg FPS)",
 ADAPTIVE_SETTLE_S = 5.0
 
 
+class Hint:
+    """One line of explanation, shown when the pointer rests on a control.
+
+    Every setting used to carry its grey sentence beside it, and those sentences
+    set the width of the cards and the height of the window: a paragraph of
+    explanation can cost a row where a control costs none. The words are the
+    same ones, and they wait for the pointer now (2026-12-10).
+    """
+
+    DELAY_MS = 200
+
+    def __init__(self, widget: tk.Misc, text: str) -> None:
+        self.widget = widget
+        self.text = text
+        self._timer: str | None = None
+        self._box: tk.Toplevel | None = None
+        widget.bind("<Enter>", self._rest, add="+")
+        widget.bind("<Leave>", self._gone, add="+")
+        widget.bind("<ButtonPress>", self._gone, add="+")
+        widget.bind("<Destroy>", self._gone, add="+")
+
+    # -- the pointer ------------------------------------------------------
+    def _rest(self, _event: object = None) -> None:
+        """The pointer is over the control: wait a moment, then say the words."""
+        self._cancel()
+        try:
+            self._timer = self.widget.after(self.DELAY_MS, self._show)
+        except tk.TclError:
+            self._timer = None
+
+    def _gone(self, _event: object = None) -> None:
+        """The pointer left, the control was used, or it is gone."""
+        self._cancel()
+        if self._box is not None:
+            try:
+                self._box.destroy()
+            except tk.TclError:
+                pass
+            self._box = None
+
+    def _cancel(self) -> None:
+        if self._timer is None:
+            return
+        try:
+            self.widget.after_cancel(self._timer)
+        except tk.TclError:
+            pass
+        self._timer = None
+
+    def _show(self) -> None:
+        self._timer = None
+        try:
+            if not self.widget.winfo_exists():
+                return
+            x = self.widget.winfo_pointerx() + 14
+            y = self.widget.winfo_pointery() + 18
+            scale = max(1.0, self.widget.winfo_fpixels("1i") / 96.0)
+            width = self.widget.winfo_screenwidth()
+            height = self.widget.winfo_screenheight()
+        except tk.TclError:
+            return
+        box = tk.Toplevel(self.widget)
+        box.wm_overrideredirect(True)
+        try:
+            box.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        box.configure(background=DARK_BORDER)
+        tk.Label(box, text=self.text, background=DARK_FIELD,
+                 foreground=DARK_TEXT, justify="left", font=("Segoe UI", 8),
+                 padx=8, pady=5,
+                 wraplength=int(round(320 * scale))).pack(padx=1, pady=1)
+        box.update_idletasks()
+        # Kept on the screen: a hint opened near the right edge or the bottom
+        # would otherwise be cut off by the edge of the desktop.
+        box_width = box.winfo_reqwidth()
+        box_height = box.winfo_reqheight()
+        if x + box_width > width - 8:
+            x = max(0, width - box_width - 8)
+        if y + box_height > height - 8:
+            y = max(0, y - box_height - 22)
+        box.wm_geometry(f"+{int(x)}+{int(y)}")
+        self._box = box
+
+
 class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
@@ -509,15 +605,16 @@ class App(tk.Tk):
         # The halves asked for while the loop was running: it is stopped first,
         # and that recording starts once it has stopped.
         self._record_pending: tuple[str, ...] | None = None
+        # Whether the loop was running when the comparison took it: closing the
+        # comparison gives the cap back, so the panel is left as it was found.
+        self._resume_after_record = False
         # The half the player has asked to record. The first button is usable the
         # moment the window opens, so a press that arrives while the worker is
         # still finding the game is remembered instead of ignored.
         self._phase_request = ""
         self._record_proc = None
         self._compare: CompareWindow | None = None
-        # The profile manager, opened from the Profiles caption. One at a time:
-        # two windows editing the same file would fight over the last write.
-        self._profiles: ProfileWindow | None = None
+
         # Live latency while nothing is steering: its own thread, which never
         # captures while the loop or a recording owns PresentMon.
         self._latency_stop = threading.Event()
@@ -563,6 +660,9 @@ class App(tk.Tk):
         self.bind("<Map>", lambda _event: _dark_title_bar(self), add="+")
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(POLL_MS, self._tick)
+        # Beside the tick, not instead of it: the tick still does the driver's
+        # work every half second, and this only carries what other threads send.
+        self.after(WAKE_MS, self._wake)
         # Last, so a refusal has a log to go to. Registered for the whole life of
         # the app: the cap has to be togglable while the game has the focus. Said
         # out loud at startup, because a key another program holds leaves the app
@@ -787,6 +887,18 @@ class App(tk.Tk):
                 footer.pack_configure(before=section)
         if int(self.log_text.cget("height")) < LOG_LINES:
             self.log_text.configure(height=LOG_LINES)
+        self._fit_page_to_log()
+
+    def _fit_page_to_log(self) -> None:
+        """The profiles page lives in the log's card, so it follows its height.
+
+        A short screen takes lines off the log rather than cutting the buttons
+        off the bottom of the window. The page is the one other thing in that
+        card, so it gives way on the same terms (2026-12-10).
+        """
+        page = getattr(self, "_profiles_page", None)
+        if page is not None:
+            page.set_lines(int(self.log_text.cget("height")))
 
     def _compact_layout(self, room: int) -> None:
         """Give way where nothing is a control, without building anything again.
@@ -805,6 +917,7 @@ class App(tk.Tk):
             explainer.pack_forget()
         if int(self.log_text.cget("height")) > COMPACT_LOG_LINES:
             self.log_text.configure(height=COMPACT_LOG_LINES)
+        self._fit_page_to_log()
         self.update_idletasks()
         # Still too tall - a very large scale on a short screen. The log is the
         # one block that is not a control and that gets taller with the window,
@@ -813,6 +926,7 @@ class App(tk.Tk):
                and int(self.log_text.cget("height")) > 1):
             self.log_text.configure(
                 height=int(self.log_text.cget("height")) - 1)
+            self._fit_page_to_log()
             self.update_idletasks()
         # One line still over the room - 200% on a 1080p screen. The log goes
         # whole, caption and padding with it: a single row of diagnostics is not
@@ -927,7 +1041,7 @@ class App(tk.Tk):
                 ("FPS", self.fps_var, False),
                 ("GPU busy", self.usage_var, False),
                 ("PC latency", self.latency_var, False),
-                ("Active cap", self.cap_var, True))):
+                ("Active limit", self.cap_var, True))):
             grid.columnconfigure(column, weight=1, uniform="metric")
             # The same right inset on every card, so the four come out one width:
             # a first card with no inset beside three with 8 px is 8 px wider, and
@@ -957,6 +1071,9 @@ class App(tk.Tk):
         self.entries["display_hz"] = ttk.Entry(
             cell, textvariable=self.fields["display_hz"], width=7)
         self.entries["display_hz"].pack(side="left")
+        Hint(self.entries["display_hz"],
+             "The refresh rate of your monitor, in Hz. DFL keeps the frame "
+             "limit just under this number.")
         # The box holds the panel's rate; the cap stops a few percent under it,
         # and frame generation halves it again. Leaving that arithmetic to the
         # player is what made a Max cap of 300 beside a 144 Hz panel look sane.
@@ -970,11 +1087,11 @@ class App(tk.Tk):
         # cap: either can be used without the other.
         self.background_on = tk.BooleanVar(
             value=bool(self.prefs.global_profile()["background_enabled"]))
-        ttk.Checkbutton(control, text="Power-saving background cap",
-                        variable=self.background_on,
-                        style="Card.TCheckbutton",
-                        command=self._background_changed).grid(
-            row=1, column=0, sticky="w", padx=(12, 8), pady=3)
+        background_check = ttk.Checkbutton(
+            control, text="Power-saving background limit",
+            variable=self.background_on, style="Card.TCheckbutton",
+            command=self._background_changed)
+        background_check.grid(row=1, column=0, sticky="w", padx=(12, 8), pady=3)
         cell = tk.Frame(control, background=DARK_PANEL)
         cell.grid(row=1, column=1, sticky="w", pady=3)
         self.fields["background"] = tk.StringVar(
@@ -982,36 +1099,52 @@ class App(tk.Tk):
         self.entries["background"] = ttk.Entry(
             cell, textvariable=self.fields["background"], width=7)
         self.entries["background"].pack(side="left")
-        self._hint(control, 1, "FPS another application gets while it is in front")
+        for widget in (background_check, self.entries["background"]):
+            Hint(widget, "The frame limit your game gets while another window "
+                         "is in front of it.")
+
+        # Frame generation compatibility: off unless the player asked for it,
+        # because the half ceiling only belongs there when the frames are really
+        # generated. It sits under the power-saving switch, among the settings a
+        # game can carry of its own, and a profile keeps it per game.
+        self.fg_compat_on = tk.BooleanVar(
+            value=bool(self.prefs.global_profile()["fg_compat"]))
+        fg_check = ttk.Checkbutton(control, text="Frame Generation Compatibility",
+                                   variable=self.fg_compat_on,
+                                   style="Card.TCheckbutton",
+                                   command=self._fg_compat_changed)
+        fg_check.grid(row=2, column=0, sticky="w", padx=(12, 8), pady=3)
+        Hint(fg_check, "Turn this on for a game that uses frame generation (FSR "
+                       "or DLSS). DFL then limits the frames the game makes, "
+                       "and the screen can show about twice as many.")
 
         # The system-wide key that starts and stops the cap. Click it and press
         # the key: nobody should have to type a key name and find out later
         # whether Windows accepted it.
-        cell = self._row(control, 2, "Hotkey")
+        cell = self._row(control, 3, "Hotkey")
         self.hotkey_button = ttk.Button(cell, text="", width=12,
                                         command=self._capture_hotkey)
         self.hotkey_button.pack(side="left")
-        self._hint(control, 2, "starts and stops the cap from inside the game")
+        Hint(self.hotkey_button,
+             "Starts and stops the frame limit while you are in the game. Click "
+             "to set the key.")
 
         tk.Frame(control, background=DARK_BORDER, height=1).grid(
-            row=3, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+            row=4, column=0, columnspan=3, sticky="ew", pady=(4, 0))
         # Off by default, and the cost is spelled out beside it: the record is
         # what a tuning question or a bug report is answered from, but a run
         # being played should not write to the disk at all.
         self.logging_on = tk.BooleanVar(value=self._logging)
-        ttk.Checkbutton(control, text="Enable logging",
-                        variable=self.logging_on, style="Card.TCheckbutton",
-                        command=self._logging_changed).grid(
-            row=4, column=0, sticky="w", padx=(12, 8), pady=(4, 6))
-        tk.Label(control, text="writes this run's session log and per-frame "
-                              "traces for tuning and bug reports: more disk "
-                              "writes and a little extra CPU, so leave it off "
-                              "to play",
-                 background=DARK_PANEL, foreground=DARK_MUTED,
-                 justify="left", font=("Segoe UI", 8), anchor="w",
-                 wraplength=self._wrap(380)).grid(
-            row=4, column=1, columnspan=2, sticky="w", padx=(0, 12),
-            pady=(4, 6))
+        logging_check = ttk.Checkbutton(control, text="Enable logging",
+                                        variable=self.logging_on,
+                                        style="Card.TCheckbutton",
+                                        command=self._logging_changed)
+        logging_check.grid(row=5, column=0, columnspan=3, sticky="w",
+                           padx=(12, 8), pady=(4, 6))
+        Hint(logging_check,
+             "Writes a log of this run and a record of every frame, to send with "
+             "a bug report. It uses more disk and a little CPU, so leave it off "
+             "to play.")
         self.fields["display_hz"].trace_add("write",
                                             lambda *_: self._update_ceiling())
 
@@ -1028,19 +1161,6 @@ class App(tk.Tk):
         # measured. A box that can only be set wrong is not a setting.
         self._update_ceiling()
 
-        # Frame generation compatibility: off unless the player asked for it,
-        # because the half ceiling only belongs there when the frames are really
-        # generated. It sits in the section's caption row - the only height there
-        # is - so the panel does not get taller for one switch.
-        self.fg_compat_on = tk.BooleanVar(
-            value=bool(self.prefs.global_profile()["fg_compat"]))
-        fg_head = self._heads.get("Adaptive control")
-        if fg_head is not None:
-            ttk.Checkbutton(fg_head, text="Frame Generation Compatibility",
-                            variable=self.fg_compat_on,
-                            style="Small.TCheckbutton",
-                            command=self._fg_compat_changed).pack(side="right")
-
         # -- actions -------------------------------------------------------
         actions = tk.Frame(self, background=DARK_BG)
         actions.pack(fill="x", padx=14, pady=(10, 0))
@@ -1048,130 +1168,110 @@ class App(tk.Tk):
                                         command=self._toggle, state="disabled",
                                         style="Primary.TButton")
         self.toggle_button.pack(side="left")
+        Hint(self.toggle_button,
+             "Starts the frame limit. Press it again to stop and to get your own "
+             "graphics settings back.")
         self.record_button = ttk.Button(actions, text="Record comparison",
                                         command=self._record, state="disabled")
         self.record_button.pack(side="left", padx=(8, 0))
+        Hint(self.record_button,
+             "Records the same game twice, first with your own settings and "
+             "then with DFL, and draws both as graphs you can compare.")
         # For the bug, not for the run: it changes no driver setting and writes
         # nothing at all until it is pressed.
         self.report_button = ttk.Button(actions, text="Report a bug",
                                         command=self._report_bug)
         self.report_button.pack(side="left", padx=(8, 0))
+        Hint(self.report_button,
+             "Puts the log and the name of your graphics card into one file to "
+             "send with your report.")
         # The two links that leave the machine, away from the buttons that touch
         # the driver so neither can be mistaken for a control.
-        self._link_pill(actions, "heart", "Support", SUPPORT_URL,
-                        colour=self.accent["accent"]).pack(side="right")
-        self._link_pill(actions, "discord", "Discord", DISCORD_URL).pack(
-            side="right", padx=(0, 8))
+        support = self._link_pill(actions, "heart", "Support", SUPPORT_URL,
+                                  colour=self.accent["accent"])
+        support.pack(side="right")
+        Hint(support, "Opens the support page in your browser.")
+        discord = self._link_pill(actions, "discord", "Discord", DISCORD_URL)
+        discord.pack(side="right", padx=(0, 8))
+        Hint(discord, "Opens the Discord invite in your browser.")
 
         # -- profiles and tray, side by side -------------------------------
         columns = tk.Frame(self, background=DARK_BG)
         columns.pack(fill="x", padx=14, pady=(10, 0))
         columns.columnconfigure(0, weight=1, uniform="half")
         columns.columnconfigure(1, weight=1, uniform="half")
-        profiles_wrap, profile = self._section(columns, "Profiles")
+        profiles_wrap, profile = self._section(
+            columns, "Manage Profiles", click=self._toggle_profiles,
+            hint="Opens every saved game profile in the log card. Click it "
+                 "again to bring the log back.")
         profiles_wrap.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        # Every profile at once, rather than only the game in front: a profile
-        # can be read and changed before its game is even started, and an app
-        # the loop learned about by following it by accident can be dropped.
-        manage_head = getattr(self, "_heads", {}).get("Profiles")
-        if manage_head is not None:
-            # The caption's own font, capitals and all, because it is read
-            # beside one: measured from screenshots, the caption's capitals are
-            # 11 pixels tall, lowercase "manage profiles" covers 16 at the same
-            # 8pt and still 13 at 7pt, and either reads as the larger of the
-            # two next to a caption. In capitals at the caption's size the two
-            # are the same 11 pixels, and the arrow keeps it an action rather
-            # than a second heading (2026-12-08).
-            self.profile_manage = tk.Label(manage_head,
-                                           text="MANAGE PROFILES \u2192",
-                                           background=DARK_BG,
-                                           foreground=DARK_MUTED,
-                                           font=("Segoe UI", 8, "bold"),
-                                           cursor="hand2")
-            self.profile_manage.pack(side="right")
-            self.profile_manage.bind("<Button-1>",
-                                     lambda _event: self._open_profiles())
-            self.profile_manage.bind(
-                "<Enter>", lambda _event: self.profile_manage.configure(
-                    foreground=self.accent["accent"]))
-            self.profile_manage.bind(
-                "<Leave>", lambda _event: self.profile_manage.configure(
-                    foreground=DARK_MUTED))
         tray_wrap, behaviour = self._section(columns, "Startup and tray")
         tray_wrap.grid(row=0, column=1, sticky="nsew")
 
         self.profile_var = tk.StringVar(
-            value="no game detected yet - start a cap and this fills in by itself")
+            value="no game detected yet - press Start DFL and this fills in by "
+                  "itself")
         tk.Label(profile, textvariable=self.profile_var, background=DARK_FIELD,
                  foreground=DARK_MUTED, font=("Consolas", 8), justify="left",
                  anchor="w", wraplength=self._wrap(290), padx=8, pady=6,
                  highlightthickness=1, highlightbackground=DARK_BORDER).pack(
             fill="x", padx=10, pady=(8, 6))
         buttons = tk.Frame(profile, background=DARK_PANEL)
-        buttons.pack(fill="x", padx=10)
+        buttons.pack(fill="x", padx=10, pady=(0, 10))
         self.profile_save = ttk.Button(buttons, text="Save for this game",
                                        command=self._save_profile,
                                        state="disabled")
         self.profile_save.pack(side="left")
+        Hint(self.profile_save,
+             "Saves the settings in this window for the game you are playing "
+             "now.")
         self.profile_clear = ttk.Button(buttons, text="Use global for this game",
                                         command=self._clear_profile,
                                         state="disabled")
         self.profile_clear.pack(side="left", padx=(6, 0))
-        tk.Frame(profile, background=DARK_BORDER, height=1).pack(
-            fill="x", padx=10, pady=(8, 0))
-        # The break is the sentence's own, not the wrapper's: left to wrap, the
-        # line fell between the semicolon and a two-letter article, and a bare
-        # "a" ended the first line at 96% and 125%. Each half fits the wrap width
-        # at every scale, so this is the same two lines it always was.
-        tk.Label(profile, text="the panel rate and the background cap are per "
-                              "game;\na game's own values always win over "
-                              "the global ones", background=DARK_PANEL,
-                 foreground=DARK_MUTED, justify="left", font=("Segoe UI", 8),
-                 anchor="w", wraplength=self._wrap(290)).pack(
-            fill="x", padx=10, pady=(6, 8))
+        Hint(self.profile_clear,
+             "Deletes this game's own settings, so it uses the global ones "
+             "again.")
 
         self._update_thread: threading.Thread | None = None
         self._pending_update: Path | None = None
         self.startup_vars: dict[str, tk.BooleanVar] = {}
+        startup_hints = {
+            "with_windows": "Starts DFL when Windows starts.",
+            "start_cap": "Starts the frame limit when DFL opens.",
+            "start_in_tray": "Opens DFL in the tray, with no window.",
+            "minimise_to_tray": "Sends the window to the tray when you minimise "
+                                "it.",
+            "close_to_tray": "Hides the window in the tray when you close it. "
+                             "The frame limit keeps running. Quit from the tray "
+                             "menu.",
+            "auto_update": "Looks for a new version when DFL opens and installs "
+                           "it.",
+        }
         for index, (key, label) in enumerate(
                 (("with_windows", "Start with Windows"),
-                 ("start_cap", "Start the cap when the app opens"),
+                 ("start_cap", "Start the frame limit when the app opens"),
                  ("start_in_tray", "Start in tray"),
                  ("minimise_to_tray", "Minimise to tray"),
                  ("close_to_tray", "Close to tray"),
                  ("auto_update", "Update automatically"))):
             var = tk.BooleanVar(value=self.prefs.startup(key))
             self.startup_vars[key] = var
-            ttk.Checkbutton(behaviour, text=label, variable=var,
-                            style="Card.TCheckbutton",
-                            command=lambda k=key: self._startup_changed(k)).grid(
-                row=index // 2, column=index % 2, sticky="w",
-                padx=(12, 8), pady=3)
+            check = ttk.Checkbutton(behaviour, text=label, variable=var,
+                                    style="Card.TCheckbutton",
+                                    command=lambda k=key: self._startup_changed(k))
+            check.grid(row=index // 2, column=index % 2, sticky="w",
+                       padx=(12, 8), pady=3)
+            Hint(check, startup_hints[key])
 
         if self.prefs.startup("auto_update"):
             # Once per launch, after the window is up and off the UI thread: the
             # check is one request, and drawing must never wait for it.
             self.after(1500, self._update_check)
 
-        # The toggles come in pairs and the sixth fills the last row, so this card
-        # still asks for a row less than the profiles card beside it - and until now the
-        # difference was blank space under the last toggle. A hairline and one
-        # line fill it the way the profiles column fills its own, and the row
-        # above them takes the stretch so the hint stays on the bottom edge
-        # instead of floating halfway up.
-        tk.Frame(behaviour, background=DARK_PANEL).grid(
-            row=3, column=0, columnspan=2, sticky="nsew")
-        behaviour.grid_rowconfigure(3, weight=1)
-        tk.Frame(behaviour, background=DARK_BORDER, height=1).grid(
-            row=4, column=0, columnspan=2, sticky="ew", padx=(12, 8),
-            pady=(6, 0))
-        tk.Label(behaviour,
-                 text="the cap keeps running while the window is in the tray",
-                 background=DARK_PANEL, foreground=DARK_MUTED, justify="left",
-                 font=("Segoe UI", 8), anchor="w",
-                 wraplength=self._wrap(300)).grid(
-            row=5, column=0, columnspan=2, sticky="w", padx=(12, 8),
-            pady=(6, 8))
+        # The toggles come in pairs and the sixth fills the last row. What the
+        # sixth means - the cap keeps running while the window is in the tray -
+        # is one of its own hover hints now, so the card ends with its toggles.
 
         # -- log -----------------------------------------------------------
         log_wrap, log_card = self._section(self, "Log")
@@ -1179,11 +1279,16 @@ class App(tk.Tk):
         # Kept so a screen that cannot even hold one line can drop the whole
         # section, caption included, rather than clip the cards under it.
         self._log_section = log_wrap
+        # Every profile at once, in this card rather than in a window of its
+        # own: a second window on a machine whose game should be in front is one
+        # more thing to close (2026-12-10). The MANAGE PROFILES caption above
+        # the profiles card opens it, and the same caption brings the log back.
         # Its height is the compact layout's second lever, pulled in place. A
         # scrollbar beside it is not decoration: the buffer holds far more than
         # fits, and a session's worth of notes is read by dragging back.
         log_body = tk.Frame(log_card, background=DARK_LOG)
         log_body.pack(fill="both", expand=True, padx=8, pady=(8, 6))
+        self._log_body = log_body
         self.log_scroll = ttk.Scrollbar(log_body, orient="vertical",
                                         style="Dark.Vertical.TScrollbar")
         self.log_text = tk.Text(log_body, height=LOG_LINES, wrap="word",
@@ -1199,6 +1304,35 @@ class App(tk.Tk):
         # differently: the stamp in the accent, the words in warm white.
         self.log_text.tag_configure("stamp", foreground=self.accent["accent"])
         self.log_text.tag_configure("note", foreground=DARK_TEXT)
+        # The profiles page that takes this card's place. Built here and left
+        # unpacked: it is the same size as the log, so opening it moves nothing.
+        self._profiles_shown = False
+        self._profiles_page = ProfilesPage(log_card, self.prefs,
+                                           self._profile_changed,
+                                           scale=self._scale,
+                                           accent=self.accent)
+        # The two lists are words in this card's own caption row. The card is
+        # named there anyway, and a strip of its own would cost a row of the
+        # panel, which stays the height it is (2026-12-10).
+        self._profile_tabs = tk.Frame(self._heads["Log"], background=DARK_BG)
+        self._profile_tab_labels: dict[str, tk.Label] = {}
+        for index, (name, hint) in enumerate((
+                ("Learned", "Every app DFL has a profile for, saved or found "
+                            "by itself."),
+                ("Ignored", "The apps you told DFL to leave alone."))):
+            label = tk.Label(self._profile_tabs, text=name.upper(),
+                             background=DARK_BG, foreground=DARK_MUTED,
+                             font=("Segoe UI", 8, "bold"), cursor="hand2")
+            label.pack(side="left", padx=(14 if index == 0 else 12, 0))
+            label.bind("<Button-1>",
+                       lambda _event, key=name: self._show_profile_tab(key),
+                       add="+")
+            label.bind("<Enter>", lambda _event, w=label: w.configure(
+                foreground="#ffffff"), add="+")
+            label.bind("<Leave>", lambda _event: self._paint_profile_tabs(),
+                       add="+")
+            Hint(label, hint)
+            self._profile_tab_labels[name] = label
 
         # -- status --------------------------------------------------------
         self.status_var = tk.StringVar(value="")
@@ -1260,25 +1394,45 @@ class App(tk.Tk):
         if current != width:
             label.configure(wraplength=width)
 
-    def _section(self, parent: tk.Misc, title: str) -> tuple[tk.Frame, tk.Frame]:
-        """A caption with a crimson dot, and the card under it."""
+    def _section(self, parent: tk.Misc, title: str, click=None,
+                 hint: str = "") -> tuple[tk.Frame, tk.Frame]:
+        """A caption with a crimson dot, and the card under it.
+
+        A caption given `click` is the button itself: the words are the control,
+        so the caption row keeps the height a plain title has and the panel stays
+        as tall as it was.
+        """
         wrap = tk.Frame(parent, background=DARK_BG)
         head = tk.Frame(wrap, background=DARK_BG)
         head.pack(fill="x", pady=(0, 4))
         tk.Frame(head, background=self.accent["accent"], width=5, height=5).pack(
             side="left", pady=(5, 0))
-        tk.Label(head, text=title.upper(), background=DARK_BG,
-                 foreground=DARK_MUTED,
-                 font=("Segoe UI", 8, "bold")).pack(side="left", padx=(7, 0))
+        caption = tk.Label(head, text=title.upper(), background=DARK_BG,
+                           foreground=DARK_MUTED,
+                           font=("Segoe UI", 8, "bold"))
+        caption.pack(side="left", padx=(7, 0))
+        if click is not None:
+            # Crimson like the dot, white under the pointer: the one caption
+            # that does something says so before the hint is read.
+            caption.configure(cursor="hand2", foreground=self.accent["accent"])
+            caption.bind("<Button-1>", lambda _event: click(), add="+")
+            caption.bind("<Enter>", lambda _event: caption.configure(
+                foreground="#ffffff"), add="+")
+            caption.bind("<Leave>", lambda _event: caption.configure(
+                foreground=self.accent["accent"]), add="+")
+            if hint:
+                Hint(caption, hint)
         card = tk.Frame(wrap, background=DARK_PANEL, highlightthickness=1,
                         highlightbackground=DARK_BORDER)
         card.pack(fill="both", expand=True)
-        # Kept, so a section can carry a small action in its caption row. The
-        # caption's own height is the only thing available: a button in the
-        # card would make the panel taller, and a link here cannot.
+        # Kept, so a section can act from its caption row: a widget beside the
+        # title would set the row's height, so the words themselves are the
+        # control and the row is exactly as tall as a plain caption.
         if not hasattr(self, "_heads"):
             self._heads = {}
+            self._head_labels = {}
         self._heads[title] = head
+        self._head_labels[title] = caption
         return wrap, card
 
     def _metric(self, parent: tk.Misc, caption: str, var: tk.StringVar,
@@ -1307,13 +1461,7 @@ class App(tk.Tk):
         cell.grid(row=row, column=1, sticky="w", pady=3)
         return cell
 
-    def _hint(self, card: tk.Frame, row: int, text: str) -> None:
-        """The quiet line that explains a row without competing with it."""
-        tk.Label(card, text=text, background=DARK_PANEL, foreground=DARK_MUTED,
-                 justify="left", font=("Segoe UI", 8),
-                 anchor="w", wraplength=self._wrap(380)).grid(
-            row=row, column=2, sticky="w",
-                                      padx=(10, 12))
+
 
 
     # -- ADLX -------------------------------------------------------------
@@ -1364,7 +1512,7 @@ class App(tk.Tk):
         self.other_label.configure(text=f"{card} is here and unused")
         if not self.other_label.winfo_manager():
             self.other_label.pack(anchor="w")
-        self._log_line(f"not used: {card} - the cap is on {self.cap.gpu_name}")
+        self._log_line(f"not used: {card} - the frame limit is on {self.cap.gpu_name}")
 
     def _settings(self) -> AdaptiveConfig:
         def number(key: str, cast):
@@ -1383,7 +1531,7 @@ class App(tk.Tk):
             fg_compat=bool(self.fg_compat_on.get()),
         )
         if cfg.background_fps is not None and cfg.background_fps < 0:
-            raise ValueError("background cap must be 0 or more")
+            raise ValueError("background limit must be 0 or more")
         hz = number("display_hz", float)
         # At or below 20 Hz the box means "no panel ceiling", not "detect
         # again", so it stays an override rather than a reset.
@@ -1403,7 +1551,7 @@ class App(tk.Tk):
             # to sit below it and the loop runs just over the driver minimum.
             cfg.max_cap = min(cfg.max_cap, max(ceiling, cfg.min_cap + cfg.step))
         if cfg.min_cap >= cfg.max_cap:
-            raise ValueError("this GPU offers no cap range above its own minimum")
+            raise ValueError("this GPU offers no frame limit range above its own minimum")
         # Only an A/B run sets this, and it is applied last so nothing above can
         # overwrite it.
         return apply_env_target(cfg)
@@ -1418,7 +1566,7 @@ class App(tk.Tk):
         return hz if hz > 20.0 else 0.0
 
     def _ceiling(self) -> int | None:
-        """The cap ceiling these boxes describe, before any run starts."""
+        """The frame limit ceiling these boxes describe, before any run starts."""
         cfg = AdaptiveConfig()
         try:
             hz = float(self.fields["display_hz"].get())
@@ -1429,8 +1577,8 @@ class App(tk.Tk):
     def _ceiling_text(self, ceiling: int | None, floor: int) -> str:
         """The ceiling in words, from whichever set of numbers is in force."""
         if ceiling is None:
-            return "→ no panel ceiling"
-        text = f"→ cap ceiling {ceiling} FPS"
+            return "→ no panel limit"
+        text = f"→ frame limit {ceiling} FPS"
         if ceiling < floor:
             # A slow panel still runs: the cap stays just above the driver's
             # floor, and saying so is better than showing a ceiling the app is
@@ -1497,8 +1645,8 @@ class App(tk.Tk):
         self._log_line(f"DFL starting: {FRAME_WINDOW_S:.0f}s windows, band "
                        f"{cfg.low_usage:.0f}-{cfg.high_usage:.0f}%, step {cfg.step}, "
                        f"tripwire {TRIPWIRE_PERCENT:.0f}%"
-                       + (f", panel ceiling {panel} FPS" if panel else "")
-                       + (f", background cap {cfg.background_fps} FPS"
+                       + (f", panel limit {panel} FPS" if panel else "")
+                       + (f", background limit {cfg.background_fps} FPS"
                           if cfg.background_fps else ""))
         # Give the player the lead to get into the game before capture begins.
         self._starting = True
@@ -1520,7 +1668,7 @@ class App(tk.Tk):
                     state = self.cap.state()
                     if state.enabled and state.max_fps <= max(cfg.min_cap + cfg.step, 45):
                         self.cap.apply_cap(ceiling)
-                        self._log_line(f"released a {state.max_fps} FPS cap left in "
+                        self._log_line(f"released a {state.max_fps} FPS frame limit left in "
                                        f"the driver before measuring")
                 except AdlxError:
                     pass
@@ -1536,7 +1684,7 @@ class App(tk.Tk):
                     self._log_line(f"holding {self.applied_cap} FPS until the game "
                                    "is measured")
                 except AdlxError as exc:
-                    self._log_line(f"could not hold a cap: {exc}")
+                    self._log_line(f"could not hold a frame limit: {exc}")
         self._worker = threading.Thread(target=self._run_loop, daemon=True,
                                         name="dfl-frame-loop")
         self._worker.start()
@@ -1544,8 +1692,17 @@ class App(tk.Tk):
             self._tray.set_state(True)
 
     # -- preferences, profiles and tray -----------------------------------
-    def _save_prefs(self) -> None:
-        """Write the global profile from the boxes on screen."""
+    def _save_prefs(self, *keys: str) -> None:
+        """Write the global profile, only for the boxes the player changed.
+
+        The panel is also filled from the profile of the game in front, so
+        writing all of it back meant a game's own background cap or frame
+        generation setting reached in through this window and changed the
+        global one (2026-12-10). A call with no key writes nothing.
+        """
+        given = set(keys)
+        if not given:
+            return
         try:
             fps = int(self.fields["background"].get())
         except (KeyError, ValueError):
@@ -1554,12 +1711,14 @@ class App(tk.Tk):
             hz = float(self.fields["display_hz"].get())
         except (KeyError, ValueError):
             hz = 0.0
-        self.prefs.data["global"].update({
-            "background_enabled": bool(self.background_on.get()),
-            "background_fps": max(0, fps),
-            "display_hz": hz if hz > 20.0 else 0.0,
-            "fg_compat": bool(self.fg_compat_on.get()),
-        })
+        glob = self.prefs.data["global"]
+        if "background" in given:
+            glob["background_enabled"] = bool(self.background_on.get())
+            glob["background_fps"] = max(0, fps)
+        if "display_hz" in given:
+            glob["display_hz"] = hz if hz > 20.0 else 0.0
+        if "fg_compat" in given:
+            glob["fg_compat"] = bool(self.fg_compat_on.get())
         self.prefs.save()
 
     def _remember_fields(self) -> None:
@@ -1627,7 +1786,7 @@ class App(tk.Tk):
         field.set(shown)
         self._settle(self.entries[key])
         self._accepted[key] = shown
-        self._save_prefs()
+        self._save_prefs(key)
         self._update_ceiling()
         if key == "display_hz":
             self._push_settings("display")
@@ -1646,7 +1805,7 @@ class App(tk.Tk):
         that only takes effect on the next start reads as a switch that does not
         work, so it reaches the loop the way a new panel rate does.
         """
-        self._save_prefs()
+        self._save_prefs("background")
         self._push_settings("background")
 
     def _fg_compat_changed(self) -> None:
@@ -1656,7 +1815,7 @@ class App(tk.Tk):
         switch that only took effect on the next start reads as a switch that does
         not work, and this one changes the ceiling a run is holding.
         """
-        self._save_prefs()
+        self._save_prefs("fg_compat")
         self._push_settings("fg_compat")
 
     def _push_settings(self, what: str) -> None:
@@ -1673,7 +1832,7 @@ class App(tk.Tk):
                       else "frame generation compatibility off")
         elif what == "background":
             fps = self._background_fps()
-            phrase = f"background cap {fps} FPS" if fps else "background cap off"
+            phrase = f"background limit {fps} FPS" if fps else "background limit off"
         else:
             phrase = f"panel rate {self._panel_hz():g} Hz"
         if self.controller is None or not (self.running or self._starting):
@@ -1689,7 +1848,7 @@ class App(tk.Tk):
                 self.status_var.set(
                     f"{phrase} saved; "
                     + (f"{ceiling} FPS ceiling from the next start" if ceiling
-                       else "no panel ceiling"))
+                       else "no panel limit"))
             return
         try:
             cfg = self._settings()
@@ -1714,13 +1873,13 @@ class App(tk.Tk):
                    else "the panel's rate is the ceiling"))
             return
         if what == "background":
-            self.status_var.set(f"{phrase} taken; the cap is back to the "
+            self.status_var.set(f"{phrase} taken; the frame limit is back to the "
                                 "loop's own figure from the next window")
             return
         self.status_var.set(
             f"{phrase} taken; "
-            + (f"the cap is held under {ceiling} FPS" if ceiling
-               else "the cap runs without a panel ceiling"))
+            + (f"the frame limit is held under {ceiling} FPS" if ceiling
+               else "the frame limit runs without a panel limit"))
 
     def _background_fps(self) -> int:
         """The rate the background box asks for: 0 when the switch is off."""
@@ -2163,7 +2322,7 @@ class App(tk.Tk):
         game = game_in_front()
         if not game:
             return
-        self._log_line(f"{game} in front: starting the cap")
+        self._log_line(f"{game} in front: starting the frame limit")
         self._toggle(auto=True)
 
     def _ensure_tray(self) -> bool:
@@ -2188,9 +2347,33 @@ class App(tk.Tk):
         self._emit("tray", action)
 
     def _show_from_tray(self) -> None:
+        """Bring the panel back without the white frame it used to flash.
+
+        A withdrawn window is mapped before Tk has drawn anything into it, so
+        the first frame was the empty background - white, not this panel's dark
+        one. It is mapped fully transparent and turned solid once its content is
+        drawn, which is one frame later (2026-12-10).
+        """
+        shown = False
+        try:
+            self.attributes("-alpha", 0.0)
+            shown = True
+        except tk.TclError:
+            pass  # no alpha on this window: show it as it always did
         self.deiconify()
         self.lift()
+        if shown:
+            self.after(30, self._show_finished)
+            return
         try:
+            self.focus_force()
+        except tk.TclError:
+            pass
+
+    def _show_finished(self) -> None:
+        """The second half of _show_from_tray: solid again, and in front."""
+        try:
+            self.attributes("-alpha", 1.0)
             self.focus_force()
         except tk.TclError:
             pass
@@ -2215,11 +2398,11 @@ class App(tk.Tk):
         self.profile_clear.configure(state="normal" if own else "disabled")
         if own:
             # Autofill: a game the player has configured starts on its numbers.
+            # The panel rate is not one of them: it belongs to the display the
+            # game is played on, so a game follows the global profile.
             self.background_on.set(bool(profile["background_enabled"]))
             self.fields["background"].set(f"{int(profile['background_fps']):g}")
-            hz = float(profile["display_hz"] or 0.0)
-            if hz > 20.0:
-                self.fields["display_hz"].set(f"{hz:g}")
+            self.fg_compat_on.set(bool(profile["fg_compat"]))
             # Autofilled values are valid values: an edit that follows has to be
             # undone to these, not to whatever the boxes held before.
             self._remember_fields()
@@ -2232,34 +2415,62 @@ class App(tk.Tk):
             fps = int(self.fields["background"].get())
         except (KeyError, ValueError):
             fps = 30
-        try:
-            hz = float(self.fields["display_hz"].get())
-        except (KeyError, ValueError):
-            hz = 0.0
         # Only what differs from the global profile is stored, so a later global
         # edit still reaches this game wherever the player never disagreed.
-        values = _profile_values(self.prefs.global_profile(), hz,
-                                 bool(self.background_on.get()), fps)
+        values = _profile_values(self.prefs.global_profile(),
+                                 bool(self.background_on.get()), fps,
+                                 bool(self.fg_compat_on.get()))
         self.prefs.set_game(process, **values)
         self._set_profile_process(process)
         self._log_line(f"profile saved for {process} ({len(values)} setting"
                        f"{'s' if len(values) != 1 else ''} of its own)")
 
-    def _open_profiles(self) -> None:
-        """Every profile this installation holds, editable without a game.
+    def _toggle_profiles(self) -> None:
+        """The MANAGE PROFILES caption: opens the list, or brings the log back."""
+        self._show_profiles(not self._profiles_shown)
 
-        The box above is about the game in front and nothing else: a profile
-        could only be read while its game was running, and the figures the app
-        learns about an executable it was never meant to follow were not shown
-        anywhere at all (2026-12-08).
+    def _show_profile_tab(self, tab: str) -> None:
+        """One of the two words in the caption row: which list to show."""
+        self._profiles_page.show_tab(tab)
+        self._paint_profile_tabs()
+
+    def _paint_profile_tabs(self) -> None:
+        """The list on screen is crimson, the other one is muted."""
+        current = getattr(self._profiles_page, "tab", "learned")
+        for name, label in self._profile_tab_labels.items():
+            label.configure(foreground=self.accent["accent"]
+                            if name.lower() == current else DARK_MUTED)
+
+    def _show_profiles(self, shown: bool) -> None:
+        """Swap the log card between this run's log and the profile list.
+
+        Every profile is here rather than in a window of its own: a profile for
+        a game that is not running can be read and changed, and an app the loop
+        learned about by following it by accident can be dropped, without a
+        second window on top of the game (2026-12-10).
         """
-        window = getattr(self, "_profiles", None)
-        if window is not None and window.winfo_exists():
-            window.deiconify()
-            window.lift()
-            window.focus_force()
+        if shown == self._profiles_shown:
             return
-        self._profiles = ProfileWindow(self, self.prefs, self._profile_changed)
+        self._profiles_shown = shown
+        if shown:
+            self._log_body.pack_forget()
+            self._profiles_page.pack(fill="both", expand=True, padx=8,
+                                     pady=(8, 6))
+            self._profiles_page.refresh()
+            # Its real height is known only once it is on screen, and its rows
+            # are counted from that.
+            self._profiles_page.after_idle(self._profiles_page._fit_rows)
+            self._profile_tabs.pack(side="left")
+            self._paint_profile_tabs()
+        else:
+            self._profiles_page.pack_forget()
+            self._profile_tabs.pack_forget()
+            self._log_body.pack(fill="both", expand=True, padx=8, pady=(8, 6))
+            self.log_text.see("end")
+        # One card, two things in it: the caption names the one on screen.
+        caption = self._head_labels.get("Log")
+        if caption is not None:
+            caption.configure(text="PROFILES" if shown else "LOG")
 
     def _profile_changed(self, process: str) -> None:
         """A profile was edited, dropped or ignored: the box above follows."""
@@ -2267,12 +2478,16 @@ class App(tk.Tk):
         if not current or current.lower() != process.lower():
             return
         self._set_profile_process(current)
-        self._log_line(f"the profile for {process} changed in the profile manager")
+        if self._profiles_shown:
+            self._profiles_page.refresh(current)
+            self._paint_profile_tabs()
+        self._log_line(f"the profile for {process} changed in the profiles page")
         # A run that is already going is steering by the numbers on screen, so
         # an edit that only reached the file would look like it did nothing.
         if self.running or self._starting:
             self._push_settings("display")
             self._push_settings("background")
+            self._push_settings("fg_compat")
 
     def _clear_profile(self) -> None:
         process = self._profile_process
@@ -2282,6 +2497,7 @@ class App(tk.Tk):
         glob = self.prefs.global_profile()
         self.background_on.set(bool(glob["background_enabled"]))
         self.fields["background"].set(f"{int(glob['background_fps']):g}")
+        self.fg_compat_on.set(bool(glob["fg_compat"]))
         self._remember_fields()
         self._set_profile_process(process)
         self._log_line(f"{process} now follows the global profile")
@@ -2494,9 +2710,9 @@ class App(tk.Tk):
         elif self._auto_retry_pending:
             # Started at launch and the game was not there yet: the run is over,
             # the cap is not, and the next attempt is already booked.
-            self._log_line("no game yet - cap held, trying again shortly")
+            self._log_line("no game yet - frame limit held, trying again shortly")
         else:
-            self._log_line("DFL stopped (cap left as it is)")
+            self._log_line("DFL stopped (frame limit left as it is)")
         if self._closing:
             self._close_now()
         elif self._record_pending:
@@ -2524,6 +2740,9 @@ class App(tk.Tk):
             return
         if self.running or self._starting:
             self._record_pending = halves
+            # Remembered, so closing the comparison gives the cap back: the
+            # player had it running when they pressed Record comparison.
+            self._resume_after_record = True
             self._log_line("stopping DFL to record a comparison")
             self._request_stop()
             if not self.running:
@@ -2541,7 +2760,7 @@ class App(tk.Tk):
             # The loop never stopped, or the driver is gone: say so where the
             # buttons are instead of leaving them greyed out with no reason.
             if window is not None:
-                window.set_progress("the cap is still running - try again")
+                window.set_progress("the frame limit is still running - try again")
                 window.idle()
             return
         try:
@@ -2787,6 +3006,24 @@ class App(tk.Tk):
             self._record_stop.set()
             return
         self._restore_cap_state()
+        self._resume_cap()
+
+    def _resume_cap(self) -> None:
+        """Start the cap again when the comparison took one away.
+
+        Record comparison stops the loop, because the first half is measured
+        without it. Closing the window left it stopped, so a player who was
+        capped before the comparison had to press Start again after it: the
+        button offered a state they never asked for (2026-12-10).
+        """
+        if not self._resume_after_record:
+            return
+        self._resume_after_record = False
+        if (self.cap is None or self._closing or self.running or self._starting
+                or self._recording or self._auto_retry_pending):
+            return
+        self._log_line("the comparison is closed: starting the frame limit again")
+        self._toggle()
 
     def _restore_cap_state(self) -> None:
         """Put the driver back as this session found it, if it is not already.
@@ -2863,7 +3100,7 @@ class App(tk.Tk):
                 busy = f"{event.busy:.0f}%" if event.busy is not None else "--"
                 self._emit("record_note",
                            f"DFL: {event.fps:.0f} FPS, busy {busy}, "
-                           f"cap {event.cap}")
+                           f"frame limit {event.cap}")
 
         # One capture feeds every window of this minute, so its clock runs on
         # across them and the windows must not be shifted. What is subtracted is
@@ -2959,6 +3196,10 @@ class App(tk.Tk):
         if self._pending_restore:
             self._pending_restore = False
             self._restore_now()
+        if window is None:
+            # Closed while the pass ran: the cap the player had before the
+            # comparison comes back once the driver is free.
+            self._resume_cap()
         if self._closing:
             self._close_now()
 
@@ -2984,7 +3225,7 @@ class App(tk.Tk):
         busy = f"{event.busy:.0f}%" if event.busy is not None else "--"
         power = f", {event.power:.0f}W" if event.power else ""
         rate = f"{event.fps:.0f} FPS"
-        self._log_line(f"{rate}, busy {busy}{power}, cap {event.cap}"
+        self._log_line(f"{rate}, busy {busy}{power}, frame limit {event.cap}"
                        + (f": {event.note}" if event.note else ""))
 
     def _pump(self) -> None:
@@ -3008,7 +3249,7 @@ class App(tk.Tk):
                     # works and one that looks dead.
                     self._auto_retry_pending = True
                     self._log_line("no game in front yet - retrying in 15 s; "
-                                   "the cap stays on")
+                                   "the frame limit stays on")
                     self._retry_after = self.after(15000, self._auto_retry)
                     # The run ended but the cap did not: the button ends the
                     # wait, because "Start" here read as "nothing is running"
@@ -3070,6 +3311,21 @@ class App(tk.Tk):
                 elif action == "quit":
                     self._quitting = True
                     self._on_close()
+
+    def _wake(self) -> None:
+        """Handle what other threads send, the moment it arrives.
+
+        A tray click, a hotkey press and every line a run reports are put in one
+        queue by the thread that saw them. The window drained it on its half-
+        second tick, so a click on the tray icon could sit there for 500 ms
+        before the window began to come back (2026-12-10).
+        """
+        if not self._events.empty():
+            try:
+                self._pump()
+            except Exception as exc:  # noqa: BLE001 - keep the loop alive
+                self._log_line(f"event failed: {exc}")
+        self.after(WAKE_MS, self._wake)
 
     def _tick(self) -> None:
         # A Configure only arrives while the window is being moved or resized;
@@ -3149,7 +3405,7 @@ class App(tk.Tk):
         self._show_hotkey()
         if announce:
             self._log_line(f"hotkey: {self._hotkey.name or 'none'} starts and "
-                           "stops the cap")
+                           "stops the frame limit")
         return True
 
     def _capture_hotkey(self) -> None:
@@ -3251,26 +3507,38 @@ class App(tk.Tk):
             following = self.log_text.yview()[1] >= 0.995
         except tk.TclError:
             following = True
-        self._log.append(f"{stamp}  {message}")
-        del self._log[:-LOG_KEEP]
+        line = f"{stamp}  {message}"
+        self._log.append(line)
+        when, _, words = line.partition("  ")
         self.log_text.configure(state="normal")
-        self.log_text.delete("1.0", "end")
-        for line in self._log:
-            when, _, words = line.partition("  ")
-            self.log_text.insert("end", when, ("stamp",))
-            self.log_text.insert("end", f"  {words}\n", ("note",))
+        # Only the new line is written. Rewriting the whole buffer on every note
+        # put the box back at its first line, so a log scrolled back to read an
+        # older entry sprang to the top when the next one arrived (2026-12-10).
+        self.log_text.insert("end", when, ("stamp",))
+        self.log_text.insert("end", f"  {words}\n", ("note",))
+        # The buffer is capped, so the oldest lines leave from the top and the
+        # window never holds more than a player could read.
+        while len(self._log) > LOG_KEEP:
+            del self._log[0]
+            self.log_text.delete("1.0", "2.0")
         self.log_text.configure(state="disabled")
         if following:
             self.log_text.see("end")
 
 
     def _on_close(self) -> None:
+        # A number typed and not yet taken goes in now: closing the window ends
+        # the edit as much as a click elsewhere does.
+        try:
+            self._click_outside(None)
+        except tk.TclError:
+            pass
         if (self._quitting is False and not self._recording
                 and self.prefs.startup("close_to_tray") and self._ensure_tray()):
             # Closing the panel is not stopping the cap, and the tray menu is
             # where the real quit lives.
             self.withdraw()
-            self._log_line("closed to the tray - the cap keeps running; use the "
+            self._log_line("closed to the tray - the frame limit keeps running; use the "
                            "tray menu to quit")
             return
         if self._recording:
@@ -3308,12 +3576,8 @@ class App(tk.Tk):
         # the moment an update may safely land.
         self._install_update()
         self._remember_geometry()
-        try:
-            # The boxes on screen are the global profile: keep the last edit of
-            # the panel rate or the background cap even without pressing start.
-            self._save_prefs()
-        except Exception:  # noqa: BLE001 - closing must not fail on a preference
-            pass
+        # Nothing writes the global profile here: every box was written when the
+        # player left it, so closing cannot push a game's own values into it.
         if self._tray is not None:
             try:
                 self._tray.stop()
@@ -3335,13 +3599,18 @@ class App(tk.Tk):
         self.destroy()
 
 
-def _profile_values(glob: dict, hz: float, background_on: bool, fps: int) -> dict:
+def _profile_values(glob: dict, background_on: bool, fps: int,
+                    fg_compat: bool) -> dict:
     """Only what a game disagrees with the global profile about.
 
     A value equal to the global one is stored as nothing, which is what lets a
     later global edit reach this game wherever the player never disagreed. The
     panel's own Save and the profile manager both go through here, so the two
     cannot store different shapes of entry for the same numbers.
+
+    The panel rate is not here: a game is played on the display it is played on,
+    so the rate belongs to the machine and to the global profile alone
+    (2026-12-10).
     """
     values: dict = {}
     if bool(background_on) != bool(glob["background_enabled"]):
@@ -3349,179 +3618,249 @@ def _profile_values(glob: dict, hz: float, background_on: bool, fps: int) -> dic
     fps = max(0, int(fps))
     if fps != int(glob["background_fps"]):
         values["background_fps"] = fps
-    hz = float(hz) if float(hz) > 20.0 else 0.0
-    if hz != float(glob["display_hz"]):
-        values["display_hz"] = hz
+    if bool(fg_compat) != bool(glob.get("fg_compat")):
+        values["fg_compat"] = bool(fg_compat)
     return values
 
 
-class ProfileWindow(tk.Toplevel):
-    """Every profile this installation holds, and what each one sets.
+class ProfilesPage(tk.Frame):
+    """Every profile this installation holds, in the space the log uses.
 
-    The panel's profile box is about the game in front and nothing else: it can
-    save the numbers on screen for the title it detected, or hand that title
-    back to the global profile. That left two things invisible - a profile for a
-    game that is not running, which could only be read while its game was on,
-    and the figures the app learns by itself for any executable it ends up
-    following, which include apps that are not games at all (2026-12-08).
+    It had a window of its own until 2026-12-10. A second window on a machine
+    whose game should be in front is one more thing to close, and the panel
+    already has a box about the game in front: this is the rest of them, in the
+    same card the log writes into.
 
-    A row is one executable: saved profiles first by name, then the ones the app
-    learned about on its own, then the ones the player ignored. Ignoring drops
-    both kinds of file entry and is remembered, so the next run does not write
-    the app back in.
+    A row is one executable. Two lists share the card, never one list with the
+    other mixed in: **Learned** is every app DFL has a profile for, saved or
+    found by itself, and **Ignored** is the apps it was told to leave alone.
+    Ignoring drops both kinds of file entry and is remembered, so the next run
+    does not write the app back in.
+
+    There is no Save button: a switch writes when it is clicked and the number
+    when its box is left or Enter is pressed (2026-12-10).
     """
 
     def __init__(self, master: tk.Misc, prefs: preferences.Preferences,
-                 on_change) -> None:
-        super().__init__(master)
-        # The accent of the panel that opened this one: this is part of that
+                 on_change, scale: float = 1.0,
+                 accent: dict | None = None) -> None:
+        super().__init__(master, background=DARK_LOG)
+        # The accent of the panel that holds this page: it is part of that
         # window, not a separate program with its own colours.
-        self.accent = accent_for(getattr(master, "backend", "amd"))
-        self.configure(background=DARK_BG)
-        _dark_title_bar(self)
-        self.title(f"{APP_NAME} - profiles")
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        self.accent = accent or accent_for("amd")
+        self._scale = scale if isinstance(scale, (int, float)) else 1.0
         self.prefs = prefs
         self.on_change = on_change
         self.rows: list[str] = []
         self.learned: set[str] = set()
         self._shown: str | None = None
+        # One row of the list in pixels: measured on the first fit, kept after.
+        self._line_cache = 0
+        # Which of the two lists the card holds: "learned" or "ignored".
+        self.tab = "learned"
+        # True while the form is filled from a profile, so the automatic save
+        # does not fire on the values it has just written into the boxes.
+        self._loading = False
+        # True for an ignored app: nothing is kept for it, so the form shows
+        # its global values and takes no change (2026-12-10).
+        self._locked = False
 
-        heading = tk.Frame(self, background=DARK_BG)
-        heading.pack(fill="x", padx=14, pady=(12, 0))
-        tk.Label(heading, text="Profiles", background=DARK_BG,
-                 foreground=DARK_TEXT,
-                 font=("Segoe UI", 12, "bold")).pack(side="left")
-        self.count_var = tk.StringVar(value="")
-        tk.Label(heading, textvariable=self.count_var, background=DARK_BG,
-                 foreground=DARK_MUTED,
-                 font=("Segoe UI", 8)).pack(side="left", padx=(8, 0), pady=(6, 0))
-        tk.Label(self, text="a game's own values win over the global ones; a "
-                            "value that matches the global one is not stored",
-                 background=DARK_BG, foreground=DARK_MUTED,
-                 font=("Segoe UI", 8), justify="left", anchor="w",
-                 wraplength=self._wrap(master, 560)).pack(
-            fill="x", padx=14, pady=(2, 8))
-
-        body = tk.Frame(self, background=DARK_BG)
-        body.pack(fill="both", expand=True, padx=14)
+        body = tk.Frame(self, background=DARK_LOG)
+        body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
 
         listing = tk.Frame(body, background=DARK_PANEL, highlightthickness=1,
                            highlightbackground=DARK_BORDER)
-        listing.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        listing.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(0, 10))
         self.listbox = tk.Listbox(
-            listing, height=10, width=58, exportselection=False,
+            listing, height=3, width=50, exportselection=False,
             background=DARK_FIELD, foreground=DARK_TEXT,
             selectbackground=self.accent["deep"], selectforeground="#ffffff",
             highlightthickness=0, borderwidth=0, activestyle="none",
             font=("Consolas", 8), takefocus=True)
+        # What the last action did. Two lines of it, under the list, because
+        # this page is exactly as tall as the log it replaces.
+        self.status_var = tk.StringVar(value="")
+        self.status_label = tk.Label(listing, textvariable=self.status_var,
+                                     background=DARK_PANEL,
+                                     foreground=DARK_MUTED,
+                                     font=("Consolas", 8), anchor="w",
+                                     justify="left",
+                                     wraplength=self._wrap(230))
+        self.status_label.pack(side="bottom", fill="x", padx=4, pady=(0, 4))
         self.list_scroll = ttk.Scrollbar(listing, orient="vertical",
                                          style="Dark.Vertical.TScrollbar",
                                          command=self.listbox.yview)
         self.listbox.configure(yscrollcommand=self.list_scroll.set)
         self.list_scroll.pack(side="right", fill="y", padx=(0, 3), pady=3)
-        self.listbox.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        # No expand on the list itself: it is drawn in whole rows only, so the
+        # room it does not use is left as the box's own background rather than
+        # a row of text half cut off at the bottom (2026-12-10).
+        self.listbox.pack(side="left", fill="x", padx=4, pady=4)
         self.listbox.bind("<<ListboxSelect>>", self._select)
 
-        detail = tk.Frame(body, background=DARK_PANEL, highlightthickness=1,
-                          highlightbackground=DARK_BORDER)
-        detail.grid(row=0, column=1, sticky="nsew")
+        form = tk.Frame(body, background=DARK_LOG)
+        form.grid(row=0, column=1, sticky="nsew")
+        # Two rows and no column weights: the game's name with its two buttons
+        # above, then its two settings side by side, each at its own width. The
+        # card is only as tall as the log it replaces, so nothing here may take
+        # a third row (2026-12-10).
         self.name_var = tk.StringVar(value="nothing selected")
-        tk.Label(detail, textvariable=self.name_var, background=DARK_PANEL,
+        tk.Label(form, textvariable=self.name_var, background=DARK_LOG,
                  foreground=DARK_TEXT, font=("Consolas", 9, "bold"),
                  anchor="w", justify="left",
-                 wraplength=self._wrap(master, 240)).pack(
-            fill="x", padx=10, pady=(9, 2))
-
-        form = tk.Frame(detail, background=DARK_PANEL)
-        form.pack(fill="x", padx=10, pady=(6, 0))
-        tk.Label(form, text="panel rate, Hz", background=DARK_PANEL,
-                 foreground=DARK_MUTED, font=("Segoe UI", 8)).grid(
-            row=0, column=0, sticky="w", pady=3)
-        self.hz_var = tk.StringVar(value="")
-        self.hz_entry = ttk.Entry(form, width=8, textvariable=self.hz_var)
-        self.hz_entry.grid(row=0, column=1, sticky="w", padx=(10, 0), pady=3)
-        self.background_on = tk.BooleanVar(value=False)
-        self.background_check = ttk.Checkbutton(
-            form, text="power-saving background cap",
-            variable=self.background_on, style="Card.TCheckbutton",
-            command=self._sync_fps)
-        self.background_check.grid(row=1, column=0, columnspan=2, sticky="w",
-                                   pady=(4, 0))
-        tk.Label(form, text="background, FPS", background=DARK_PANEL,
-                 foreground=DARK_MUTED, font=("Segoe UI", 8)).grid(
-            row=2, column=0, sticky="w", pady=3)
-        self.fps_var = tk.StringVar(value="30")
-        self.fps_entry = ttk.Entry(form, width=8, textvariable=self.fps_var)
-        self.fps_entry.grid(row=2, column=1, sticky="w", padx=(10, 0), pady=3)
-        tk.Label(detail, text="blank Hz follows the global panel rate",
-                 background=DARK_PANEL, foreground=DARK_MUTED,
-                 font=("Segoe UI", 8), justify="left", anchor="w",
-                 wraplength=self._wrap(master, 240)).pack(
-            fill="x", padx=10, pady=(6, 9))
-
-        self.status_var = tk.StringVar(value="")
-        tk.Label(self, textvariable=self.status_var, background=DARK_BG,
-                 foreground=DARK_WARN_TEXT, font=("Consolas", 8), anchor="w",
-                 justify="left", wraplength=self._wrap(master, 620)).pack(
-            fill="x", padx=14, pady=(8, 0))
-        buttons = tk.Frame(self, background=DARK_BG)
-        buttons.pack(fill="x", padx=14, pady=(8, 12))
-        self.save_button = ttk.Button(buttons, text="Save", state="disabled",
-                                      command=self._save)
-        self.save_button.pack(side="left")
-        self.ignore_button = ttk.Button(buttons, text="Ignore this app",
+                 wraplength=self._wrap(170)).grid(row=0, column=0,
+                                                 columnspan=2, sticky="w")
+        # One button only: every change is written as it is made.
+        self.ignore_button = ttk.Button(form, text="Ignore this app",
                                         state="disabled",
                                         command=self._toggle_ignore)
-        self.ignore_button.pack(side="left", padx=(6, 0))
-        ttk.Button(buttons, text="Close", command=self.destroy).pack(side="right")
+        self.ignore_button.grid(row=0, column=2, sticky="w", padx=(10, 0))
+        # No panel rate here: a game runs on the display it is played on, so the
+        # rate is one fact about the machine, not one per game.
+        self.background_on = tk.BooleanVar(value=False)
+        self.background_check = ttk.Checkbutton(
+            form, text="Background frame limit",
+            variable=self.background_on, style="Log.TCheckbutton",
+            command=self._sync_fps)
+        self.background_check.grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.fps_var = tk.StringVar(value="30")
+        self.fps_entry = ttk.Entry(form, width=5, textvariable=self.fps_var)
+        self.fps_entry.grid(row=1, column=1, sticky="w", padx=(8, 0),
+                           pady=(4, 0))
+        self.fg_compat_on = tk.BooleanVar(value=False)
+        self.fg_check = ttk.Checkbutton(
+            form, text="Frame generation compatibility",
+            variable=self.fg_compat_on, style="Log.TCheckbutton")
+        self.fg_check.grid(row=1, column=2, sticky="w", padx=(10, 0),
+                           pady=(4, 0))
+        Hint(self.ignore_button,
+             "Drops everything DFL keeps for this app, and remembers that you "
+             "do not want it followed.")
+        Hint(self.background_check,
+             "The frame limit this game gets while another window is in front "
+             "of it.")
+        Hint(self.fps_entry,
+             "The frame limit this game gets while it is not the window in "
+             "front.")
+        Hint(self.fg_check,
+             "Turn this on for a game that uses frame generation (FSR or DLSS).")
 
         self.listbox.bind("<Return>", lambda _event: self._save())
-        self._refresh()
+        # A change is stored as it is made: the two switches as they are
+        # clicked, the number when its box is left or Enter is pressed.
+        self.background_on.trace_add("write", self._save)
+        self.fg_compat_on.trace_add("write", self._save)
+        self.fps_entry.bind("<FocusOut>", self._save, add="+")
+        self.fps_entry.bind("<Return>", self._save, add="+")
+        # Whole rows only: a half row at the bottom of a short card reads as a
+        # line of text that was cut off (2026-12-10). The box around the list
+        # is what is measured, so it is what says when it has a new size.
+        listing.bind("<Configure>", self._fit_rows, add="+")
+        self.refresh()
 
     # -- what the list holds -----------------------------------------------
-    @staticmethod
-    def _wrap(master: tk.Misc, pixels: int) -> int:
+    def _wrap(self, pixels: int) -> int:
         """A wrap width in this display's pixels, for the design's 96-DPI one."""
-        scale = getattr(master, "_scale", 1.0)
-        return int(round(pixels * (scale if isinstance(scale, (int, float))
-                                   else 1.0)))
+        return int(round(pixels * self._scale))
+
+    def set_lines(self, lines: int) -> None:
+        """The page takes the log's own height, so its list fits in pixels."""
+        self._fit_rows()
+
+    def _line_px(self) -> int:
+        """One row of the list, in this display's pixels, measured once.
+
+        A font's line space is not the height a listbox gives its rows - the
+        widget draws them a little taller - so the widget is asked, one row at a
+        time, and the answer is kept.
+        """
+        if self._line_cache:
+            return self._line_cache
+        box = self.listbox
+        rows = int(box.cget("height"))
+        box.configure(height=rows + 1)
+        taller = box.winfo_reqheight()
+        box.configure(height=rows)
+        self._line_cache = max(1, taller - box.winfo_reqheight())
+        return self._line_cache
+
+    def _fit_rows(self, _event=None) -> None:
+        """Give the list as many whole rows as the card has room for.
+
+        The list is what grows when the card is taller than its rows, so it is
+        sized from the space it actually has rather than from a count of log
+        lines: a row that is only half drawn looks like a clipped line.
+        """
+        listing = self.listbox.master
+        # Before the first layout there is no height to count rows in.
+        if listing.winfo_height() <= 1:
+            return
+        # What the rows share: the card, less the lines the last action writes
+        # under them, less the list's own border and padding.
+        room = (listing.winfo_height()
+                - self.status_label.winfo_reqheight() - 10)
+        rows = max(1, int(room // self._line_px()))
+        if rows != int(self.listbox.cget("height")):
+            self.listbox.configure(height=rows)
 
     def _row_text(self, name: str) -> str:
+        """One line per executable, short enough to fit the list as it is."""
         own = self.prefs.game_profile(name)
         marks: list[str] = []
         if self.prefs.is_ignored(name):
             marks.append("ignored")
-        hz = float(own.get("display_hz") or 0.0)
-        if hz > 0.0:
-            marks.append(f"{hz:g} Hz")
-        if "background_enabled" in own:
-            marks.append("background "
-                         + ("on" if own["background_enabled"] else "off"))
         if "background_fps" in own:
             marks.append(f"{int(own['background_fps'])} FPS")
+        elif "background_enabled" in own:
+            marks.append("background "
+                         + ("on" if own["background_enabled"] else "off"))
+        if "fg_compat" in own:
+            marks.append("frame generation "
+                         + ("on" if own["fg_compat"] else "off"))
         if not marks:
-            marks.append("learned automatically" if name in self.learned
+            marks.append("learned" if name in self.learned
                          else "global values")
         return f"{name}  \u00b7  " + ", ".join(marks)
 
-    def _refresh(self, select: str | None = None) -> None:
-        """Rebuild the list from the files, keeping the selection where it was."""
+    def show_tab(self, tab: str) -> None:
+        """Show one list: what DFL follows, or what it was told to leave alone."""
+        tab = "ignored" if str(tab).lower().startswith("ignor") else "learned"
+        if tab == self.tab and self.rows:
+            return
+        self.tab = tab
+        self._shown = None
+        self.refresh()
+
+    def refresh(self, select: str | None = None) -> None:
+        """Rebuild the one list on screen from the files, keeping its selection."""
         keep = select if select is not None else self._shown
         self.learned = set(learning.learned_titles())
         saved = set(self.prefs.data.get("games", {}))
         ignored = set(self.prefs.ignored_names())
-        self.rows = sorted(saved | self.learned | ignored)
+        if self.tab == "ignored":
+            self.rows = sorted(ignored)
+        else:
+            # An ignored app is in the other list, so one app is never in both.
+            self.rows = sorted((saved | self.learned) - ignored)
         self.listbox.delete(0, "end")
         for name in self.rows:
             self.listbox.insert("end", self._row_text(name))
-        self.count_var.set(f"{len(saved)} saved, {len(self.learned)} learned, "
-                           f"{len(ignored)} ignored")
+        # The counts live in the same lines as the last action's message: the
+        # page is exactly as tall as the log it replaces, so nothing here may
+        # add a row (2026-12-10).
+        self.status_label.configure(foreground=DARK_MUTED)
+        if self.tab == "ignored":
+            self.status_var.set(f"{len(self.rows)} ignored")
+        else:
+            own = len(saved & set(self.rows))
+            self.status_var.set(f"{len(self.rows)} apps, {own} with values "
+                                f"of their own")
         if not self.rows:
-            self.listbox.insert("end", "no profiles yet - save one for a game "
-                                       "in the panel")
+            self.listbox.insert(
+                "end", "nothing is ignored" if self.tab == "ignored"
+                else "no apps yet - DFL keeps one for each game it follows")
             self._show(None)
             return
         index = self.rows.index(keep) if keep in self.rows else 0
@@ -3543,34 +3882,49 @@ class ProfileWindow(tk.Toplevel):
             self._show(name)
 
     def _sync_fps(self) -> None:
-        """The rate only means something while the switch is on."""
+        """The rate only means something while the switch is on.
+
+        An ignored app keeps nothing, so its switches and boxes are frozen: the
+        way back is the button, not a value that would undo the ignore.
+        """
         self.fps_entry.configure(
-            state="normal" if self.background_on.get() else "disabled")
+            state="normal" if self.background_on.get()
+            and not self._locked else "disabled")
+        state = "disabled" if self._locked else "normal"
+        self.background_check.configure(state=state)
+        self.fg_check.configure(state=state)
 
     def _show(self, name: str | None) -> None:
         """Fill the form from one profile's effective values."""
+        self._loading = True
+        try:
+            self._fill_form(name)
+        finally:
+            self._loading = False
+
+    def _fill_form(self, name: str | None) -> None:
+        """The boxes, set from the profile without writing it back."""
         changed = name != self._shown
         self._shown = name
         if name is None:
+            self._locked = False
             self.name_var.set("nothing selected")
-            self.hz_var.set("")
             self.background_on.set(False)
             self.fps_var.set("")
+            self.fg_compat_on.set(False)
             self._sync_fps()
-            self.save_button.configure(state="disabled")
             self.ignore_button.configure(state="disabled", text="Ignore this app")
             if changed:
                 self.status_var.set("")
             return
         profile = self.prefs.profile(name)
+        ignored = self.prefs.is_ignored(name)
+        self._locked = ignored
         self.name_var.set(name)
-        hz = float(profile["display_hz"] or 0.0)
-        self.hz_var.set(f"{hz:g}" if hz > 20.0 else "")
         self.background_on.set(bool(profile["background_enabled"]))
         self.fps_var.set(f"{int(profile['background_fps'])}")
+        self.fg_compat_on.set(bool(profile.get("fg_compat")))
         self._sync_fps()
-        self.save_button.configure(state="normal")
-        ignored = self.prefs.is_ignored(name)
         self.ignore_button.configure(
             state="normal",
             text="Stop ignoring" if ignored else "Ignore this app")
@@ -3586,34 +3940,43 @@ class ProfileWindow(tk.Toplevel):
 
     # -- what the buttons do ------------------------------------------------
     def _say(self, text: str) -> None:
+        self.status_label.configure(foreground=DARK_WARN_TEXT)
         self.status_var.set(text)
 
-    def _save(self) -> None:
+    def _save(self, _event=None, *_args) -> None:
+        """Store what the form shows for the selected app, as it is changed.
+
+        Called by the two switches and by the number's box, so there is nothing
+        to press: a value equal to the global one stores nothing, as the panel's
+        own save does.
+        """
+        if self._loading or self._locked:
+            return
         name = self._shown
         if not name:
             return
         try:
-            hz = float(self.hz_var.get().strip() or 0.0)
-        except ValueError:
-            self._say(f"{name}: the panel rate must be a number of Hz; "
-                      "nothing was saved")
-            return
-        try:
             fps = int(float(self.fps_var.get().strip() or 0))
         except ValueError:
-            self._say(f"{name}: the background cap must be a whole number; "
+            self._say(f"{name}: the background limit must be a whole number; "
                       "nothing was saved")
             return
-        if hz < 0 or fps < 0:
-            self._say(f"{name}: neither number can be negative; nothing was saved")
+        if fps < 0:
+            self._say(f"{name}: the number cannot be negative; nothing was saved")
             return
-        values = _profile_values(self.prefs.global_profile(), hz,
-                                 bool(self.background_on.get()), fps)
+        values = _profile_values(self.prefs.global_profile(),
+                                 bool(self.background_on.get()), fps,
+                                 bool(self.fg_compat_on.get()))
+        ignored = self.prefs.is_ignored(name)
+        if not ignored and values == self.prefs.game_profile(name):
+            return  # The form already says what the files hold.
         self.prefs.set_game(name, **values)
         # Editing a profile for an app that was ignored is the player asking for
         # it back: an ignored row and a saved one cannot both be true.
-        self.prefs.set_ignored(name, False)
-        self._refresh(name)
+        if ignored:
+            self.prefs.set_ignored(name, False)
+            self.tab = "learned"
+        self.refresh(name)
         own = len(self.prefs.game_profile(name))
         if own:
             self._say(f"{name}: {own} value{'s' if own != 1 else ''} of its own")
@@ -3627,13 +3990,18 @@ class ProfileWindow(tk.Toplevel):
             return
         if self.prefs.is_ignored(name):
             self.prefs.set_ignored(name, False)
-            self._refresh(name)
+            # Back in the list of apps DFL follows, and shown there: the row
+            # stays picked, so the form is still about the same app.
+            self.tab = "learned"
+            self.refresh(name)
             self._say(f"{name} is profiled again")
         else:
             self.prefs.clear_game(name)
             dropped = learning.forget_title(name)
             self.prefs.set_ignored(name, True)
-            self._refresh(name)
+            # The row it left is in the other list: show where it went.
+            self.tab = "ignored"
+            self.refresh(name)
             self._say(f"{name} ignored: "
                       + ("its saved profile and learned figures are gone"
                          if dropped else "its saved profile is gone"))
