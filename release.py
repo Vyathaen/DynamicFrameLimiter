@@ -96,6 +96,82 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def version_numbers(text: str) -> tuple[int, int, int, int]:
+    """A dotted version as the four numbers a Windows resource holds."""
+    numbers = [int(part) for part in str(text).split(".") if part.isdigit()][:4]
+    numbers += [0] * (4 - len(numbers))
+    return tuple(numbers)  # type: ignore[return-value]
+
+
+def exe_version(path: Path) -> tuple[int, int, int, int] | None:
+    """What File Properties reads from an exe, or None when it says nothing.
+
+    The resource lives in the binary, so it cannot be checked from the spec or
+    from the version string that went into it: a build with no resource still
+    succeeds and still ships. Read back the fixed version numbers Windows itself
+    reports, which is the same pair File Properties shows.
+    """
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    version = ctypes.WinDLL("version")
+    version.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR,
+                                                ctypes.POINTER(wintypes.DWORD)]
+    version.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+    version.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD,
+                                            wintypes.DWORD, ctypes.c_void_p]
+    version.GetFileVersionInfoW.restype = wintypes.BOOL
+    version.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR,
+                                       ctypes.POINTER(ctypes.c_void_p),
+                                       ctypes.POINTER(wintypes.UINT)]
+    version.VerQueryValueW.restype = wintypes.BOOL
+
+    ignored = wintypes.DWORD(0)
+    size = version.GetFileVersionInfoSizeW(str(path), ctypes.byref(ignored))
+    if not size:
+        return None
+    data = ctypes.create_string_buffer(size)
+    if not version.GetFileVersionInfoW(str(path), 0, size, data):
+        return None
+    # The root block, not the string table: the numbers are there whatever
+    # language the strings were written in.
+    pointer = ctypes.c_void_p()
+    length = wintypes.UINT()
+    if not version.VerQueryValueW(data, "\\", ctypes.byref(pointer),
+                                  ctypes.byref(length)):
+        return None
+    fields = ctypes.cast(pointer, ctypes.POINTER(ctypes.c_uint32))
+    if fields[0] != 0xFEEF04BD:  # VS_FIXEDFILEINFO signature
+        return None
+    high, low = fields[2], fields[3]
+    return (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
+
+
+def check_exe_version(exe: Path) -> None:
+    """Refuse a release whose exe does not report the version being built.
+
+    Two builds in one folder look alike without it, and the number in the exe is
+    also what a player reads before replacing the app by hand.
+    """
+    if os.name != "nt":
+        return
+    found = exe_version(exe)
+    wanted = version_numbers(__version__)
+    if found is None:
+        raise SystemExit(die(
+            f"{exe.name} carries no version resource, so File Properties shows "
+            "nothing - the resource comes from build/DynamicFrameLimiter.spec"))
+    if found != wanted:
+        shown = ".".join(str(number) for number in found)
+        raise SystemExit(die(
+            f"{exe.name} reports version {shown} but dfl/__init__.py says "
+            f"{__version__} - the build did not pick the number up"))
+    say(f"version resource: {exe.name} reports "
+        f"{'.'.join(str(number) for number in found)}")
+
+
 def fetch(url: str, target: Path, expected: str | None = None) -> Path:
     """Keep a verified copy in vendor/, downloading only what is missing."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -246,6 +322,7 @@ def build() -> None:
     exe = RELEASE / "DynamicFrameLimiter.exe"
     if not exe.exists() or exe.stat().st_size == 0:
         raise SystemExit(die("PyInstaller reported success but wrote no exe"))
+    check_exe_version(exe)
 
 
 def portable_files() -> list[Path]:
