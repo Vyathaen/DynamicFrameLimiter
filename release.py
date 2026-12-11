@@ -149,11 +149,14 @@ def exe_version(path: Path) -> tuple[int, int, int, int] | None:
     return (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
 
 
-def check_exe_version(exe: Path) -> None:
+def check_exe_version(exe: Path,
+                      source: str = "build/DynamicFrameLimiter.spec") -> None:
     """Refuse a release whose exe does not report the version being built.
 
     Two builds in one folder look alike without it, and the number in the exe is
-    also what a player reads before replacing the app by hand.
+    also what a player reads before replacing the app by hand. The Setup and the
+    portable exe are two separate programs, each with its own resource, so each
+    one is read back and compared with the same number.
     """
     if os.name != "nt":
         return
@@ -162,7 +165,7 @@ def check_exe_version(exe: Path) -> None:
     if found is None:
         raise SystemExit(die(
             f"{exe.name} carries no version resource, so File Properties shows "
-            "nothing - the resource comes from build/DynamicFrameLimiter.spec"))
+            f"nothing - the resource comes from {source}"))
     if found != wanted:
         shown = ".".join(str(number) for number in found)
         raise SystemExit(die(
@@ -170,6 +173,42 @@ def check_exe_version(exe: Path) -> None:
             f"{__version__} - the build did not pick the number up"))
     say(f"version resource: {exe.name} reports "
         f"{'.'.join(str(number) for number in found)}")
+
+
+def check_manifest(manifest: Path) -> None:
+    """Refuse a manifest that points an updater at the wrong version or files.
+
+    The exe and the Setup are checked by reading their own resources; the
+    manifest is text this script writes, so the only way to know it agrees is to
+    read it back. A manifest naming a version or a download that is not here is
+    worse than no manifest: an updater follows it and installs the wrong thing.
+    """
+    if not manifest.exists():
+        raise SystemExit(die(f"no {manifest.name} to check"))
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(die(f"{manifest.name} cannot be read: {exc}"))
+    shown = str(data.get("version", ""))
+    if shown != __version__:
+        raise SystemExit(die(
+            f"{manifest.name} says version {shown or 'nothing'} but "
+            f"dfl/__init__.py says {__version__}"))
+    wanted = {"portable": ZIP_NAME, "installer": f"{SETUP}.exe"}
+    for key, name in wanted.items():
+        entry = data.get(key)
+        here = (RELEASE / name).exists()
+        if not isinstance(entry, dict):
+            if here:
+                raise SystemExit(die(
+                    f"{manifest.name} leaves the {key} out but {name} is in "
+                    "release/"))
+            continue
+        if entry.get("name") != name:
+            raise SystemExit(die(
+                f"{manifest.name} names {entry.get('name') or 'nothing'} as the "
+                f"{key} but this build is {name}"))
+    say(f"manifest: {manifest.name} names {__version__} and its downloads")
 
 
 def fetch(url: str, target: Path, expected: str | None = None) -> Path:
@@ -420,6 +459,11 @@ def build_installer() -> Path:
     target = RELEASE / f"{SETUP}.exe"
     if not target.exists() or target.stat().st_size == 0:
         raise SystemExit(die("Inno Setup reported success but wrote no installer"))
+    # Inno Setup writes this resource from AppVersion, which comes from the
+    # /DMyAppVersion above - so the file itself is what proves the number
+    # arrived, not the argument that was passed.
+    check_exe_version(target,
+                      source="build/DynamicFrameLimiter.iss (AppVersion)")
     return target
 
 
@@ -496,6 +540,7 @@ def main(argv: list[str]) -> int:
             f"({target.stat().st_size:,} bytes, sha256 {sha256(target)})")
         manifest = write_update_manifest(target)
         say(f"manifest: {manifest.relative_to(ROOT)}")
+        check_manifest(manifest)
     if setup is not None:
         say(f"installer: {setup.relative_to(ROOT)} "
             f"({setup.stat().st_size:,} bytes, sha256 {sha256(setup)})")
