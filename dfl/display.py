@@ -305,10 +305,16 @@ def ceiling_fps(hz: float | None, share: float = 0.96) -> int | None:
     0.96 leaves 4%, which is four frames a second on a 144 Hz panel and five on
     a 165 Hz one - enough that the limiter and the panel never race for the same
     instant, small enough that the player cannot see the difference.
+
+    This is the same figure ``AdaptiveConfig.display_cap`` works out, so it asks
+    that rather than keeping a second copy: a 60 Hz screen is given its own
+    rate, not 96% of it, and two copies of that rule would have disagreed.
     """
-    if not hz or hz < _MIN_HZ or not 0.5 <= share <= 1.0:
+    if not hz or hz < _MIN_HZ:
         return None
-    return int(math.floor(float(hz) * float(share)))
+    from .controller import AdaptiveConfig
+    return AdaptiveConfig(display_hz=float(hz),
+                          display_share=float(share)).display_cap()
 
 
 def resolve_display(cfg: "AdaptiveConfig", hz: float | None = None) -> int | None:

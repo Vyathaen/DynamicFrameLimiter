@@ -72,6 +72,11 @@ same folder, so the two cannot be separated by accident.
 **The administrator prompt.** Windows asks for elevation every launch, installed
 or not. The app needs it to talk to the graphics driver and to start the trace
 that reads frame times, so it will not start if you decline. Accept the prompt.
+It is not only the hotkey: without administrator the driver will not take the
+frame limit and the frame trace cannot start, so the rest of the app would have
+nothing to do. If the installer's last step says "Unable to execute file" with
+"code 740", DFL is installed already: start it from the Start menu and accept
+the prompt.
 
 **SmartScreen.** Neither file is code-signed yet, so the first launch may show
 "Windows protected your PC". Click **More info → Run anyway**. Some antivirus
@@ -129,9 +134,14 @@ when a run starts, and any log you asked for.
   stop it, and a stop is respected until you press Start again.
 - **Stop** — press it again, or use the hotkey. Your driver settings are put
   back the way they were when you started.
-- **Display Hz** — your monitor's rate. The cap aims a few percent under it.
-  A game that holds a rate of its own (a 60 FPS lock in the game) is
-  left at that rate rather than capped under it.
+- **Display Hz** — your monitor's rate. The frame limit aims a few percent
+  under it, and at the number itself on a 60 Hz screen, so a game locked at 60
+  is not held under 60. A game that holds a rate of its own (a 60 FPS lock in
+  the game) is left at that rate rather than limited under it. DFL reads vsync
+  from the game and FreeSync from the driver: with vsync on and FreeSync off on
+  a screen of 60 Hz or less it adds no frame limit at all, because the screen
+  already holds the rate. With vsync off there it is free to run above 60, for a
+  lower delay.
 - **Frame Generation Compatibility** — off by default. Turn it on when your game
   generates frames (FSR or DLSS): the ceiling then halves while frames are being
   generated, because the cap limits the frames the game renders and the driver
@@ -259,7 +269,8 @@ each half ran; that is enough for anyone to reproduce it.
 - Another tool writing a cap at the same time is noticed and repaired: a cap DFL
   did not set is not a measurement of the game.
 - VRR: the app aims a few percent under the **Display Hz** you enter, which is
-  what keeps frames on time on a variable-rate panel.
+  what keeps frames on time on a variable-rate panel. A 60 Hz screen keeps its
+  own rate: a limit three frames under it would repeat a frame.
 
 **Known limits**
 

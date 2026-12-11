@@ -42,7 +42,7 @@ from . import (
     learning,
     preferences,
 )
-from . import screencap
+from . import screencap, single
 from .adlx_chill import (
     DATA_DIR,
     AdlxError,
@@ -126,6 +126,16 @@ LOG_KEEP = 500
 # that matter - a step, a lost cap, a closed game - out of a six-line box
 # (2026-12-08).
 LOG_QUIET_S = 15.0
+# A session that ends a hundred megabytes heavier than it started is reported as
+# a leak, and only the log can say when it happened. The process's own figure is
+# read every half minute, and one line is written for each step it climbs: a
+# climb that fills in slowly is told apart from a jump in one moment this way.
+MEMORY_CHECK_S = 30.0
+MEMORY_STEP_MB = 64.0
+# Read once, on the first check, so the steps are counted from where this
+# process settled rather than from nothing.
+_MEMORY_COUNTERS = None
+_MEMORY_APIS = None
 # The log's share when the panel has to fit a short desktop at a large scale.
 COMPACT_LOG_LINES = 4
 # One second of frames per decision. The loop's tuning - the 89/94 usage band,
@@ -439,6 +449,52 @@ RECORD_ROWS = ("Average FPS", "1% low (avg FPS)", "0.1% low (avg FPS)",
 ADAPTIVE_SETTLE_S = 5.0
 
 
+def _own_memory_mb() -> float | None:
+    """How much memory this process is using, in MB, or None if unreadable.
+
+    The working set is the figure Task Manager shows first, so it is the one a
+    report of "it grew to 150 MB" is measured with.
+    """
+    global _MEMORY_COUNTERS, _MEMORY_APIS
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        if _MEMORY_COUNTERS is None:
+            class _Counters(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            kernel32 = ctypes.WinDLL("kernel32")
+            psapi = ctypes.WinDLL("psapi")
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi.GetProcessMemoryInfo.argtypes = (wintypes.HANDLE,
+                                                   ctypes.POINTER(_Counters),
+                                                   wintypes.DWORD)
+            _MEMORY_COUNTERS = _Counters
+            _MEMORY_APIS = (kernel32, psapi)
+        kernel32, psapi = _MEMORY_APIS
+        counters = _MEMORY_COUNTERS()
+        counters.cb = ctypes.sizeof(_MEMORY_COUNTERS)
+        if not psapi.GetProcessMemoryInfo(
+                wintypes.HANDLE(kernel32.GetCurrentProcess()),
+                ctypes.byref(counters), counters.cb):
+            return None
+        return counters.WorkingSetSize / (1024.0 * 1024.0)
+    except Exception:  # noqa: BLE001 - a readout must never stop the app
+        return None
+
+
 class Hint:
     """One line of explanation, shown when the pointer rests on a control.
 
@@ -553,6 +609,11 @@ class App(tk.Tk):
         self.controller: AdaptiveController | None = None
         self.applied_cap: int | None = None
         self._tray = None
+        # What a second launch sets when it finds this copy already open: the
+        # window is hidden to the tray or minimised by then, and only the app
+        # itself can bring it back without disagreeing with the tray about what
+        # is on screen.
+        self._show_request = single.ShowRequest()
         self._quitting = False
         self._profile_process: str | None = None
         # Which driver backend the cap came from: "amd" or "nvidia". The driver
@@ -591,6 +652,9 @@ class App(tk.Tk):
         self._starting = False
         self._start_at = 0.0
         self._log: list[str] = []
+        # The steps the process's memory has been seen at, for the note below.
+        self._memory_mark: float | None = None
+        self._memory_check_at = 0.0
         # When the last plain reading was written: a window whose note says
         # nothing is a heartbeat in the log, not a line every second.
         self._last_window_log = float("-inf")
@@ -605,6 +669,9 @@ class App(tk.Tk):
         # The halves asked for while the loop was running: it is stopped first,
         # and that recording starts once it has stopped.
         self._record_pending: tuple[str, ...] | None = None
+        # Whether that recording still waits for the player to press its own
+        # button: the first half of a new comparison does.
+        self._record_ask = False
         # Whether the loop was running when the comparison took it: closing the
         # comparison gives the cap back, so the panel is left as it was found.
         self._resume_after_record = False
@@ -1065,15 +1132,27 @@ class App(tk.Tk):
             return f"{value:g}"
 
         cell = self._row(control, 0, "Display Hz")
+        saved_hz = self.prefs.global_profile()["display_hz"]
+        panel_hz = display.refresh_hz()
+        # A saved number is the player's own, but it cannot hold over a screen it
+        # is higher than. A 144 Hz number carried onto a 60 Hz panel kept a 138
+        # frame limit over a screen that shows 60, and the loop stayed pinned at
+        # the panel while it walked down. The screen wins, and the saved number
+        # is dropped so the box reads the screen again.
+        if saved_hz and panel_hz and saved_hz > panel_hz + 0.6:
+            saved_hz = 0.0
+            self.prefs.set_global("display_hz", 0.0)
         self.fields["display_hz"] = tk.StringVar(
-            value=shown(self.prefs.global_profile()["display_hz"]
-                        or display.refresh_hz() or 0))
+            value=shown(saved_hz or panel_hz or 0))
         self.entries["display_hz"] = ttk.Entry(
             cell, textvariable=self.fields["display_hz"], width=7)
         self.entries["display_hz"].pack(side="left")
         Hint(self.entries["display_hz"],
              "The refresh rate of your monitor, in Hz. DFL keeps the frame "
-             "limit just under this number.")
+             "limit just under this number, and at the number itself on a "
+             "60 Hz screen. It follows the game's screen by itself, and a "
+             "number you type here wins over that screen and takes effect at "
+             "once.")
         # The box holds the panel's rate; the cap stops a few percent under it,
         # and frame generation halves it again. Leaving that arithmetic to the
         # player is what made a Max cap of 300 beside a 144 Hz panel look sane.
@@ -1175,8 +1254,9 @@ class App(tk.Tk):
                                         command=self._record, state="disabled")
         self.record_button.pack(side="left", padx=(8, 0))
         Hint(self.record_button,
-             "Records the same game twice, first with your own settings and "
-             "then with DFL, and draws both as graphs you can compare.")
+             "Records the same game twice, once with your own settings and "
+             "once with DFL. You start each recording, and both are drawn as "
+             "graphs you can compare.")
         # For the bug, not for the run: it changes no driver setting and writes
         # nothing at all until it is pressed.
         self.report_button = ttk.Button(actions, text="Report a bug",
@@ -1533,6 +1613,17 @@ class App(tk.Tk):
         if cfg.background_fps is not None and cfg.background_fps < 0:
             raise ValueError("background limit must be 0 or more")
         hz = number("display_hz", float)
+        # A number above the screen cannot be obeyed: the frame limit would sit
+        # over the panel's own rate and the loop would stay pinned until it
+        # walked down. The screen's rate is used instead.
+        panel = display.refresh_hz()
+        if hz > 20.0 and panel and hz > panel + 0.6:
+            hz = panel
+        # A number the player typed is in the saved profile, and a detected rate
+        # is only shown in the box: that is what tells the two apart, so a typed
+        # rate wins over the game's own display and a detected one does not.
+        cfg.display_override = bool(
+            self.prefs.global_profile()["display_hz"]) and hz > 20.0
         # At or below 20 Hz the box means "no panel ceiling", not "detect
         # again", so it stays an override rather than a reset.
         display.resolve_display(cfg, hz if hz > 20.0 else 0.0)
@@ -2246,6 +2337,7 @@ class App(tk.Tk):
             f"running elevated: {is_elevated()}",
             f"PresentMon: {presentmon or 'not found'}",
             f"DFL running while this was written: {self.running}",
+            f"memory now: {_own_memory_mb() or 0:.0f} MB",
         )
         return "\n".join(lines) + "\n"
 
@@ -2558,6 +2650,17 @@ class App(tk.Tk):
         loop.ignores = self.prefs.is_ignored
         session: SessionRecorder | None = None
         trace: FrameTrace | None = None
+
+        def record_end(reason: str) -> None:
+            """Keep the reason a run ended in the session log, not only on screen.
+
+            A run that ends by itself used to leave the log with a plain stop
+            line and the panel back on "Start DFL", so the one sentence that
+            said why lived only in the box on screen (2026-12-11).
+            """
+            if session is not None:
+                session.event("ended", reason=reason)
+
         try:
             _, process = loop.prepare()
             for note in loop.start_notes:
@@ -2600,10 +2703,13 @@ class App(tk.Tk):
 
             loop.run(on_window, stop=self._stop.is_set)
         except frametimes.PresentMonError as exc:
+            record_end(f"frame capture unavailable: {exc}")
             self._emit("error", f"frame capture unavailable: {exc}")
         except AdlxError as exc:
+            record_end(f"driver error: {exc}")
             self._emit("error", f"driver error: {exc}")
         except Exception as exc:  # noqa: BLE001 - a worker must never fail silently
+            record_end(f"DFL stopped: {exc}")
             self._emit("error", f"DFL stopped: {exc}")
         finally:
             if trace is not None:
@@ -2720,14 +2826,21 @@ class App(tk.Tk):
             # and given the settings back, which is exactly the state the
             # recording has to be measured against.
             halves, self._record_pending = self._record_pending, None
-            self._start_record(halves)
+            ask, self._record_ask = self._record_ask, False
+            self._start_record(halves, ask)
 
     # -- record comparison -------------------------------------------------
     def _record(self) -> None:
-        """The panel's Record comparison: both halves, each started by you."""
-        self._record_pass(("without", "with"))
+        """The panel's Record comparison: open the window and take the first half.
 
-    def _record_pass(self, halves: tuple[str, ...]) -> None:
+        Only the Before half is asked for here. The two halves are independent:
+        After used to follow Before inside one pass, so the worker sat waiting
+        for a With DFL press, and the press that would have retaken Before was
+        spent on a half the player had not asked for yet.
+        """
+        self._record_pass(("without",), ask=True)
+
+    def _record_pass(self, halves: tuple[str, ...], ask: bool = False) -> None:
         """Record the halves asked for, stopping the loop first if it runs.
 
         Pressing Record comparison while the cap is steering used to do nothing
@@ -2740,6 +2853,7 @@ class App(tk.Tk):
             return
         if self.running or self._starting:
             self._record_pending = halves
+            self._record_ask = ask
             # Remembered, so closing the comparison gives the cap back: the
             # player had it running when they pressed Record comparison.
             self._resume_after_record = True
@@ -2749,11 +2863,12 @@ class App(tk.Tk):
                 # A start that had not fired yet held nothing, so there was
                 # nothing to stop and the recording can begin now.
                 self._record_pending = None
-                self._start_record(halves)
+                self._record_ask = False
+                self._start_record(halves, ask)
             return
-        self._start_record(halves)
+        self._start_record(halves, ask)
 
-    def _start_record(self, halves: tuple[str, ...]) -> None:
+    def _start_record(self, halves: tuple[str, ...], ask: bool = False) -> None:
         """Open the comparison window if needed, and start the capture worker."""
         window = self._compare_window()
         if self.cap is None or self._recording or self.running or self._starting:
@@ -2791,26 +2906,26 @@ class App(tk.Tk):
             window.on_close = self._record_cancel
             self._compare = window
         window.set_progress("finding the application that is rendering frames...")
-        if len(halves) > 1:
+        if ask:
             self._log_line(f"recording comparison: {RECORD_SECONDS:.0f}s without "
-                           f"DFL, then {RECORD_SECONDS:.0f}s with it, each started "
-                           "by you")
+                           "DFL, started by you")
         else:
             self._log_line("re-recording the "
                            + ("Before" if halves[0] == "without" else "After")
                            + " half")
-        threading.Thread(target=self._record_worker, args=(cfg, halves),
+        self._record_ask = False
+        threading.Thread(target=self._record_worker, args=(cfg, halves, ask),
                          daemon=True, name="dfl-record").start()
 
     def _record_worker(self, cfg: AdaptiveConfig,
-                       halves: tuple[str, ...] = ("without", "with")) -> None:
-        """Worker thread: one half of the comparison, or both of them.
+                       halves: tuple[str, ...] = ("without",),
+                       ask: bool = False) -> None:
+        """Worker thread: the half or halves asked for, each with its own press.
 
-        Both when the comparison is started from the panel: the player's own
-        setup first, then DFL, each started by them, with nothing
-        timed between the two. One on its own when a button is pressed in a
-        window that already holds a graph - retaking Before must leave After
-        where it is, and the other way round.
+        One half per press, so retaking Before must leave After where it is, and
+        the other way round. ``ask`` means this pass opened the window: its
+        first half waits for the button, so the capture starts when the player
+        is in the game and not when the window appears.
         """
         before = self.applied_cap
         payload: dict = {"halves": list(halves)}
@@ -2841,7 +2956,7 @@ class App(tk.Tk):
                     f"no frames from {process} - is the game running and showing "
                     "frames? Switch to it and press Record again") from None
             if "without" in halves:
-                if len(halves) > 1:
+                if ask or len(halves) > 1:
                     self._wait_for_phase(
                         "without",
                         "set the game up the way you want it measured with DFL "
@@ -3002,6 +3117,7 @@ class App(tk.Tk):
         # A recording asked for but not yet started goes with the window: it is
         # the window that would have shown it.
         self._record_pending = None
+        self._record_ask = False
         if self._recording:
             self._record_stop.set()
             return
@@ -3325,12 +3441,47 @@ class App(tk.Tk):
                 self._pump()
             except Exception as exc:  # noqa: BLE001 - keep the loop alive
                 self._log_line(f"event failed: {exc}")
+        request = getattr(self, "_show_request", None)
+        if request is not None and request.waiting():
+            # A second launch asked for this window. It cannot raise it from
+            # outside without leaving the tray and the panel disagreeing about
+            # whether it is shown, so the window comes back the way a tray
+            # click brings it back.
+            if str(self.state()) == "normal":
+                self.lift()
+                try:
+                    self.focus_force()
+                except tk.TclError:
+                    pass
+            else:
+                self._show_from_tray()
+                self._log_line("a second launch asked for this window")
         self.after(WAKE_MS, self._wake)
+
+    def _watch_memory(self) -> None:
+        """Say when this window's own memory has climbed another step.
+
+        Nothing here changes a setting: a bug report that says "it grew to 150
+        MB" has no line to point at, and this is that line. One entry per step,
+        so an ordinary session costs the log nothing at all.
+        """
+        mb = _own_memory_mb()
+        if mb is None:
+            return
+        if self._memory_mark is None:
+            self._memory_mark = mb
+            return
+        while mb >= self._memory_mark + MEMORY_STEP_MB:
+            self._memory_mark += MEMORY_STEP_MB
+            self._log_line(f"memory: this window is using {mb:.0f} MB")
 
     def _tick(self) -> None:
         # A Configure only arrives while the window is being moved or resized;
         # a scale change that comes any other way is caught here.
         self._check_dpi()
+        if time.monotonic() >= self._memory_check_at:
+            self._memory_check_at = time.monotonic() + MEMORY_CHECK_S
+            self._watch_memory()
         try:
             self._pump()
         except Exception as exc:  # noqa: BLE001 - the panel must keep scheduling
@@ -4324,8 +4475,8 @@ class CompareWindow(tk.Toplevel):
         self._base_at = at
         self.heading.configure(text=process or "Record comparison")
         self.subheading.configure(
-            text=f"{RECORD_SECONDS:.0f} s without DFL, then {RECORD_SECONDS:.0f} s "
-                 "with it")
+            text=f"each half is {RECORD_SECONDS:.0f} s: one without DFL, "
+                 "one with it")
         self._recorded_at()
         self._fill_table()
         self._draw()
@@ -4338,8 +4489,8 @@ class CompareWindow(tk.Toplevel):
         if self._base is None:
             self.heading.configure(text=process or "Record comparison")
             self.subheading.configure(
-                text=f"{RECORD_SECONDS:.0f} s without DFL, then "
-                     f"{RECORD_SECONDS:.0f} s with it")
+                text=f"each half is {RECORD_SECONDS:.0f} s: one without DFL, "
+                     "one with it")
         self._recorded_at()
         self._fill_table()
         self._draw()

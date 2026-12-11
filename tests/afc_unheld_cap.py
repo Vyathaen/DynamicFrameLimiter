@@ -58,6 +58,7 @@ class Cap:
         self.writes: list[int] = []
         self.min_limit, self.max_limit, self.step = 30, 300, 1
         self.gpu_name = "AMD Radeon RX 7900 XTX"
+        self.backend = "amd"
         self.write_took_anti_lag = False
 
     def state(self):
@@ -126,6 +127,18 @@ for _episode in range(engine.UNHELD_EPISODES):
         final = loop._note_unheld(81.0) or final
 check("the last episode names the game's own profile",
       "AMD Software profile" in final, final)
+
+# The same sentence on an NVIDIA card, where that control panel does not exist.
+loop, cap = loop_at()
+cap.backend = "nvidia"
+final = ""
+for _episode in range(engine.UNHELD_EPISODES):
+    loop._unheld_at = 0.0
+    for _window in range(engine.UNHELD_WINDOWS):
+        final = loop._note_unheld(81.0) or final
+check("...on an NVIDIA card it names NVIDIA Control Panel, not Radeon Chill",
+      "NVIDIA Control Panel" in final and not any(
+          word in final for word in ("AMD", "Radeon", "Chill")), final)
 writes = len(cap.writes)
 loop._unheld_at = 0.0
 for _window in range(engine.UNHELD_WINDOWS):

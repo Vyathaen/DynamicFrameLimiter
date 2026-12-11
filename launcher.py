@@ -370,6 +370,14 @@ def main() -> int:
         from dfl.gui import run
 
         return run()
+    # One copy at a time. A second launch puts the window that is already open
+    # in front, instead of opening a second panel on the same driver setting.
+    # The child process above never takes the lock: its parent holds it.
+    from dfl import APP_NAME, single
+
+    if not single.acquire():
+        single.focus(APP_NAME)
+        return 0
     # The window runs in a child process: if ADLX faults there, the parent puts
     # the user's Chill settings back and opens it again.
     return supervise.run([] if getattr(sys, "frozen", False) else ["gui"])

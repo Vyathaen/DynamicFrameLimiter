@@ -93,6 +93,24 @@ def apply_env_target(cfg: AdaptiveConfig) -> AdaptiveConfig:
     return cfg
 
 
+#: A panel at or below this rate keeps the panel's own rate as its ceiling, with
+#: no margin. 60 Hz screens are read as 59.94 or 60.00 depending on the driver and
+#: 50 Hz ones exist, so the reading is compared with a little room either side.
+WHOLE_RATE_HZ = 62.0
+
+#: The smallest gap in milliseconds the ceiling leaves under the refresh rate.
+#: The 4% margin is a share, so the gap it leaves shrinks as the rate rises - 0.28
+#: ms at 144 Hz but 0.17 at 240 - while the frame-time jitter it has to clear does
+#: not shrink with the rate. A quarter of a millisecond, but never more than
+#: ``MARGIN_MAX_SHARE`` of the frame, or a fast panel would lose the rate it was
+#: bought for: with the share alone, 480 Hz gives 460 FPS and a 0.31 ms gap; with
+#: the floor it gives 452 and 0.33 ms. Both numbers are a guess at jitter, not a
+#: measurement, and a high-refresh run that says otherwise should overrule them.
+MARGIN_MS = 0.25
+#: The most of one frame the gap may take, whatever ``MARGIN_MS`` asks for.
+MARGIN_MAX_SHARE = 0.06
+
+
 @dataclass
 class AdaptiveConfig:
     # The lowest cap the loop may step to. The driver's own floor is 30 FPS, so
@@ -122,6 +140,31 @@ class AdaptiveConfig:
     # rate was not detected, and then the driver is the only limit, as before.
     display_hz: float | None = None
     display_share: float = 0.96
+    # Whether that rate is the player's own number rather than a reading. A rate
+    # typed in the panel's Display Hz box wins over the display the game is on,
+    # because lowering it on purpose is how a 60 FPS limit is tested on a 144 Hz
+    # screen; a detected rate only fills the box, and the game's own screen is
+    # still the authority on what can be shown. It decides which number is used,
+    # never how the ceiling is worked out: 60 typed and 60 read give the same
+    # 60, or a player on a 60 Hz screen who typed the rate already in the box
+    # would silently get 57.
+    display_override: bool = False
+    # Whether the game asks the screen to wait for it, as PresentMon's
+    # SyncInterval reports it: 1 or more is vsync, 0 shows the frame at once.
+    # None until a window has been measured. A whole-rate screen reads this
+    # before it reads as a ceiling, because the two cases want opposite things
+    # from the loop. With vsync on the screen already holds the rate: a limit
+    # under it shows some pictures twice, which is a stutter, so the loop stays
+    # out of the way. With vsync off the screen is no ceiling at all - the
+    # frames above it are not shown, but the newest one is the lowest delay,
+    # and only the pinned card is worth avoiding.
+    vsync: bool | None = None
+    # Whether the screen varies its own rate (FreeSync), read from the driver
+    # once per run; None when it would not say. It overrules vsync in both
+    # directions: a screen that follows the frames needs neither the hold that
+    # vsync asks for nor the free range that vsync off asks for, and the usual
+    # margin under its refresh rate is what the loop was tuned on.
+    vrr: bool | None = None
     # Whether the loop watches for frame generation and halves the panel's
     # ceiling while frames are being generated. Off by default, and a switch the
     # player owns: the half ceiling is right only when the game really generates
@@ -172,6 +215,11 @@ class AdaptiveConfig:
     # the one trade this loop does not take. Off (None) unless a route is
     # measured where it wins.
     up_fast_margin: float | None = None
+    # How far above the panel's ceiling the card's own rate has to be before the
+    # screen is called the limit. 10% is clear of the noise in the estimate: a
+    # card that is 10% faster than the screen cannot have the band's 89-94%
+    # busy on it at any cap the screen allows.
+    panel_bound_share: float = 1.10
     # The loop holds still while busy is inside the band plus its noise. One
     # second of per-frame busy on a live scene moves five points or more, so an
     # edge-only rule fires on almost every window: the 2026-12-03 bench run moved
@@ -271,11 +319,44 @@ class AdaptiveConfig:
     usage_margin: float = 2.0
 
     def display_cap(self) -> int | None:
-        """The highest frame limit every frame of which this panel shows, or None."""
+        """The highest frame limit every frame of which this panel shows, or None.
+
+        A 60 Hz screen is given its own rate, not 96% of it. The 4% margin is
+        three frames there, and such a screen is usually driven at 60 by the
+        game's own lock or by vertical sync: a limit of 57 would hold a game
+        below the rate it already holds and make the panel show one frame
+        twice. Above that rate the margin is worth its frames.
+
+        With vsync off it has no ceiling at all. Frames above 60 are not shown,
+        but the newest one is still the lowest delay, so the loop is left free
+        to hold the card out of the pinned state at any rate; only a limit the
+        screen really holds belongs at its own rate.
+
+        The number is what decides, not where it came from: the same 60 typed in
+        the Display Hz box and read from a screen has to give the same ceiling.
+        Above that, the gap is a share of the rate and never less than
+        ``MARGIN_MS``.
+        """
         hz = self.display_hz
         if not hz or hz <= 20.0 or not 0.5 <= self.display_share <= 1.0:
             return None
-        return int(math.floor(float(hz) * float(self.display_share)))
+        hz = float(hz)
+        if hz <= WHOLE_RATE_HZ and self.vrr is not True:
+            # A 60 Hz screen without VRR, and with vsync off, is no ceiling at
+            # all: frames above 60 are not shown, but the newest one is the
+            # lowest delay, and only the pinned card is worth avoiding.
+            if self.vsync is False and self.vrr is False:
+                return None
+            return int(math.floor(hz))
+        share = int(math.floor(hz * float(self.display_share)))
+        # The share of a frame the margin asks for, raised to the floor and
+        # capped at MARGIN_MAX_SHARE of the frame, then inverted: the cap that
+        # leaves that much room before the panel's own deadline.
+        period = 1000.0 / hz
+        gap = min(max(period * (1.0 - float(self.display_share)), MARGIN_MS),
+                  period * MARGIN_MAX_SHARE)
+        timed = int(math.floor(1000.0 / (period + gap)))
+        return min(share, timed)
 
 
 
@@ -319,6 +400,8 @@ class AdaptiveController:
         self._since = time.monotonic() if now is None else float(now)
         self._hist: list[tuple[float, float, float]] = []
         self.last_prediction: float | None = None
+        # The estimated rate at 100% busy for the last window, for reporting.
+        self.last_natural: float | None = None
         # A seek upward is a probe: if the extra frames never arrive, the game
         # was not limited by the cap and the cap goes back where it was.
         self._probe: tuple[int, int] | None = None
@@ -338,6 +421,15 @@ class AdaptiveController:
         # (when, cap) of the last step down, so the creep does not go straight
         # back to the number the loop has just given up.
         self._abandoned: tuple[float, int] | None = None
+        # Whether the card can deliver more than the panel shows, so the band
+        # cannot be reached however the cap is set. Read from the last window.
+        self.panel_bound = False
+        # Whether vsync is holding a whole-rate screen, so the ceiling stands
+        # as it is and the loop has nothing to add.
+        self.vsync_hold = False
+        # And whether DFL has taken its limit off the driver altogether for that
+        # case: the screen holds the rate, so there is no cap to bring back up.
+        self.released = False
 
     def _target_usage(self) -> float:
         """Busy level the estimator aims the cap at: the middle of the band.
@@ -394,6 +486,7 @@ class AdaptiveController:
         raw = (self.cap * 100.0 / saturation) if binding else float(measured_fps)
         # It can never be below what the card actually delivered this window.
         raw = max(raw, float(measured_fps))
+        self.last_natural = raw
         alpha = self.cfg.natural_alpha
         self._natural_raw = raw
         if self._natural is None:
@@ -437,7 +530,18 @@ class AdaptiveController:
         per-frame GPU busy; None (unreported) keeps the old figure.
         """
         cfg = self.cfg
-        if busy is not None and busy < cfg.low_usage - cfg.hold_margin:
+        ceiling = cfg.display_cap()
+        # A panel whose ceiling is its own rate leaves no room to place the rate
+        # in the band: 91.5% of a 60 FPS lock is 55, and a 60 Hz screen shows 55
+        # by repeating a frame. That is a heavier scene than a light one, so the
+        # busy test below cannot be trusted to catch it either. A game already
+        # delivering the panel's own rate opens at the ceiling, where the limit
+        # holds nothing at all.
+        at_panel = (ceiling is not None and cfg.display_hz is not None
+                    and ceiling >= int(cfg.display_hz)
+                    and observed_fps >= ceiling - 1.0)
+        if at_panel or (busy is not None
+                        and busy < cfg.low_usage - cfg.hold_margin):
             return self._clamp(opening_cap(cfg, maximum=cfg.max_cap))
         wanted = self._target_cap(observed_fps)
         return self._clamp(int(round(observed_fps if wanted is None else wanted)))
@@ -457,6 +561,22 @@ class AdaptiveController:
             return 0.0, None
         return slope, max(0.0, min(100.0, s1 + slope * cfg.predict_horizon_s))
 
+    def step_for(self, cap: int | None = None) -> int:
+        """The largest step that still lands inside the band at ``cap``.
+
+        The band is measured in busy points, and busy points are frames: five of
+        them are 3.5 FPS at a 70 cap but 12 at a 240 one. A fixed two-frame step
+        is therefore half the band at 60 and a twentieth of it at 240, and the
+        loop takes that many windows to cross one band. Half the band, in
+        frames, is the step - and never less than ``step``, which is the figure
+        every route was measured with.
+        """
+        cfg = self.cfg
+        width = max(0.0, float(cfg.high_usage) - float(cfg.low_usage))
+        if not cap:
+            return int(cfg.step)
+        return max(int(cfg.step), int(round(float(cap) * width / 200.0)))
+
     def _clamp(self, value: int) -> int:
         top = self.cfg.max_cap
         limit = self.cfg.display_cap()
@@ -475,15 +595,31 @@ class AdaptiveController:
         hitches: int = 0,
         stalls: int = 0,
         spread: float | None = None,
+        vsync: bool | None = None,
     ) -> int | None:
         """Return a new cap to apply, or None to leave the driver alone.
 
         ``busy`` is per-frame GPU busy as a percentage of frame time; when it is
         available it is the better saturation signal. ``hitches`` and ``stalls``
-        come from the same frame stream and mark a window as unusable.
+        come from the same frame stream and mark a window as unusable. ``vsync``
+        is this window's SyncInterval reading, and it decides what a slow
+        screen's ceiling means (see ``AdaptiveConfig.display_cap``).
         """
         now = time.monotonic() if now is None else now
         cfg = self.cfg
+        if vsync is not None and vsync != cfg.vsync:
+            # A whole-rate screen's ceiling depends on this reading, so it is
+            # taken before anything is clamped against that ceiling, and the cap
+            # follows it in the same window rather than a step later.
+            cfg.vsync = vsync
+            self._hist.clear()
+            self._probe = None
+            self._abandoned = None
+            moved = self._clamp(self.cap)
+            if moved != self.cap:
+                self.cap = moved
+                self._since = now
+                return moved
         self._recent.append((now, self.cap))
         if len(self._recent) > 32:
             del self._recent[:-32]
@@ -510,7 +646,15 @@ class AdaptiveController:
         if self._probe is not None:
             from_cap, raised_to = self._probe
             self._probe = None
-            if self.cap == raised_to and measured_fps < self.cap * 0.97:
+            # A raise is bought when the rate climbs with it: two percent over
+            # the cap it came from, or within 5% of the new one. The 97% test
+            # alone called 91 -> 102 delivering 98.8 a raise that bought
+            # nothing - eight frames, 3% short of the new cap - so the cap went
+            # back to 91 and the hint then held it there for the rest of the
+            # run while busy sat at 73% (2026-12-11, Wardogs, 14 minutes).
+            bought = measured_fps >= max(float(from_cap) * 1.02,
+                                         float(raised_to) * 0.95)
+            if self.cap == raised_to and not bought:
                 if measured_fps >= from_cap * 0.95:
                     # The raise bought nothing: the ceiling is at from_cap.
                     self.cap = self._clamp(from_cap)
@@ -543,10 +687,39 @@ class AdaptiveController:
         # what a step up is, so a heavier scene is acted on in one window while a
         # lighter one has to hold for two or three.
         raw_natural, smooth_natural = self._observe_natural(saturation, measured_fps)
+        # The card, the screen, or both: when the rate at 100% busy is well above
+        # what the panel can show, no cap can put busy in the band - the panel
+        # takes the frames out of the game's hands before the card is full. The
+        # loop holds the ceiling there rather than treating the idle card as
+        # headroom it failed to use.
+        limit = cfg.display_cap()
+        self.panel_bound = bool(
+            limit is not None and raw_natural is not None
+            and raw_natural > float(limit) * cfg.panel_bound_share)
+        # vsync on a whole-rate screen holds the rate itself. The loop has
+        # nothing to add: a cap under the screen would show some pictures twice
+        # (the stutter this project exists to remove), and a cap at the screen
+        # adds no work. A card at 100% busy there is the game missing the
+        # screen's beat, and a lower cap cannot mend that - it only takes more
+        # of the rate away. So the ceiling stands and nothing else moves.
+        self.vsync_hold = bool(
+            vsync and limit is not None and cfg.display_hz is not None
+            and float(cfg.display_hz) <= WHOLE_RATE_HZ and cfg.vrr is not True)
+        if self.vsync_hold:
+            self._since = now
+            self._light = 0
+            self._under = 0
+            if self.released or self.cap >= limit:
+                return None
+            if self.cap < limit:
+                self.cap = self._clamp(limit)
+                return self.cap
+            return None
+        base = self.step_for(self.cap)
 
         if saturation >= high_edge:
             direction = -1
-            step = cfg.step
+            step = base
             # The estimator says where the card can be held instead of where it
             # is: at 70 FPS and 100% busy the natural rate is 70 and the middle
             # of the band is 91.5, so the cap that belongs there is 64. Sized
@@ -557,7 +730,7 @@ class AdaptiveController:
             wanted = self._target_cap(raw_natural)
             if wanted is not None:
                 step = max(step, int(round(self.cap - wanted)))
-                step = min(step, max(cfg.step,
+                step = min(step, max(base,
                                     int(round(self.cap * cfg.natural_max_move))))
         elif saturation <= seek_usage and measured_fps >= self.cap * 0.97:
             if spread is not None and spread > cfg.max_spread:
@@ -574,7 +747,7 @@ class AdaptiveController:
             # well under the cap it is bound elsewhere (CPU, engine cap) and a
             # higher ceiling would change nothing.
             direction = +1
-            step = cfg.step
+            step = base
             # Where the rate just measured belongs in the band, in one move. A
             # binding cap at 62% busy is a measurement of the card's rate, not a
             # guess, and the window before this one said the same thing. This is
@@ -587,19 +760,30 @@ class AdaptiveController:
                 wanted = self._target_cap(raw_natural)
             if wanted is not None:
                 step = max(step, int(round(wanted - self.cap)))
-            step = min(step, max(cfg.step, int(round(self.cap * cfg.up_max_move))))
+            step = min(step, max(base, int(round(self.cap * cfg.up_max_move))))
             # Busy moves with the cap, so a raise past cap * high_edge/busy sits
             # at the high edge the moment the driver applies it and pins the
             # window that follows. The Wardogs session's two worst latency
             # seconds (18.1 and 15.7 ms present-to-display) were exactly that: 88
             # -> 100 and 100 -> 116, each opening at 100% busy.
-            if step > cfg.step and saturation > 1.0:
+            if step > base and saturation > 1.0:
                 projected = int(round(self.cap * (high_edge / saturation - 1.0)))
-                step = max(cfg.step, min(step, projected))
+                step = max(base, min(step, projected))
             ceiling = self._rise_ceiling(now)
             if ceiling is not None and self.cap + step > ceiling:
                 # The scene may be lighter, but not by enough for long enough.
                 step = ceiling - self.cap
+                if step <= 0:
+                    self._since = now
+                    return None
+            if (self._ceiling_hint is not None
+                    and self.cap + step > self._ceiling_hint):
+                # A raise past this rate already bought nothing: the frames did
+                # not arrive, so the cap is not what limits the rate there. On
+                # 2026-12-11 a desktop that DWM holds at 60 FPS read 3% busy
+                # with vsync off, and the light path raised 60 -> 90, the probe
+                # rolled it back, and the loop repeated that every two seconds.
+                step = self._ceiling_hint - self.cap
                 if step <= 0:
                     self._since = now
                     return None
@@ -624,10 +808,14 @@ class AdaptiveController:
                     and measured_fps >= self.cap * 0.97
                     and (spread is None or spread <= cfg.max_spread)):
                 self._under = 0
-                candidate = self._clamp(self.cap + cfg.step)
+                candidate = self._clamp(self.cap + self.step_for(self.cap))
                 ceiling = self._rise_ceiling(now)
                 if ceiling is not None:
                     candidate = min(candidate, ceiling)
+                if self._ceiling_hint is not None:
+                    # The creep stops at a rate a raise already bought nothing at
+                    # (see the same guard on the light path).
+                    candidate = min(candidate, self._ceiling_hint)
                 if (self._abandoned is not None
                         and now - self._abandoned[0] <= cfg.revert_hold_s
                         and candidate >= self._abandoned[1] - 1):
@@ -650,7 +838,7 @@ class AdaptiveController:
 
         # A seek is unambiguous (one end of the scale, not a marginal reading),
         # so it only has to wait the base dwell; a marginal raise waits longer.
-        if direction > 0 and step == cfg.step and not lightening:
+        if direction > 0 and step == base and not lightening:
             dwell = cfg.dwell_s * cfg.up_dwell_factor
         else:
             dwell = cfg.dwell_s
@@ -661,7 +849,7 @@ class AdaptiveController:
         self._since = now
         if candidate == self.cap:
             return None
-        if direction > 0 and step > cfg.step:
+        if direction > 0 and step > base:
             self._probe = (self.cap, candidate)
         if direction < 0:
             self._abandoned = (now, self.cap)

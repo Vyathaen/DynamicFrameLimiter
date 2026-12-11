@@ -213,6 +213,12 @@ class ChillCap:
     integrated one, which has no Chill at all.
     """
 
+    # Which driver this speaks to. The two backends name their per-game
+    # profile differently, and a note that names the wrong control panel is
+    # worse than one that names none (2026-12-11: an NVIDIA report whose last
+    # word was "AMD Software profile owns Radeon Chill").
+    backend = "amd"
+
     def __init__(self, gpu_index: int | None = None) -> None:
         from adlx import ADLX
 
@@ -241,6 +247,7 @@ class ChillCap:
             raise AdlxError(f"ADLX initialization failed: {result}")
 
         system = self._helper.GetSystemServices()
+        self._system = system
         self._gpus = system.GetGPUs() or []
         if not self._gpus:
             self.close()
@@ -319,6 +326,50 @@ class ChillCap:
         self.step = max(1, int(rng.get("step", 1)))
 
     # -- identity ---------------------------------------------------------
+    def freesync_on(self) -> bool | None:
+        """Whether VRR is on for a display: FreeSync supported and enabled.
+
+        Read once per run, because it decides what a slow screen's ceiling means
+        (see ``AdaptiveConfig.display_cap``). VRR changes the answer for both
+        vsync states: the panel follows the frames, so the usual margin under the
+        refresh rate applies and work is left to the loop. True when a display
+        has it on, False when none has it on, and None only when the driver will
+        not say at all - ADLX cannot read it, or it lists no display.
+
+        A display with FreeSync switched off reports it as *unsupported*, not as
+        "supported and disabled" (M32UC at 60 Hz, 2026-12-11): reading that as
+        "unknown" kept a 60 Hz screen's own rate as its ceiling on a run whose
+        whole point was that vsync holds it, so off is what it means here.
+        """
+        if self._closed or self._system is None:
+            return None
+        try:
+            services = self._system.GetDisplaysServices()
+            displays = services.GetDisplays() if services is not None else None
+            if displays is None:
+                return None
+            try:
+                # This binding hands back a plain list; the raw interface has
+                # Size() and At(). Both are accepted, because reading only one
+                # of them turned every display into "unknown" on 2026-12-11.
+                items = list(displays)
+            except TypeError:
+                items = [displays.At(index)
+                         for index in range(int(displays.Size()))]
+            if not [d for d in items if d is not None]:
+                return None
+            for display in items:
+                if display is None:
+                    continue
+                freesync = services.GetFreeSync(display)
+                if freesync is None:
+                    continue
+                if bool(freesync.IsSupported()) and bool(freesync.IsEnabled()):
+                    return True
+        except Exception:  # noqa: BLE001 - an unreadable display is not a failure
+            return None
+        return False
+
     @staticmethod
     def _gpu_name(gpu) -> str:
         try:

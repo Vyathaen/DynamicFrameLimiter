@@ -15,6 +15,15 @@ def _run() -> None:
         supervise.enable_crash_log()
         code = main()
     else:
+        from . import APP_NAME, single
+
+        # One copy of the window at a time: a second launch puts the one that
+        # is already open in front and exits. A command line still runs while
+        # the panel is open, so only the window takes the lock.
+        if not sys.argv[1:] or sys.argv[1:] == ["gui"]:
+            if not single.acquire():
+                single.focus(APP_NAME)
+                hard_exit(0)
         # The real work runs in a child process, so a driver crash can be
         # recovered from instead of taking the settings off the table.
         code = supervise.run(sys.argv[1:])

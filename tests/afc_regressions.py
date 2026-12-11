@@ -105,9 +105,75 @@ engine.display.game_refresh_hz = lambda process: 60.0
 slow = AdaptiveConfig(display_hz=144.0)
 slow.max_cap = 1000
 loop = prepared(slow, Cap())
-check("a 60 Hz display still caps the run at 57",
-      loop.controller.cfg.max_cap == 57, str(loop.controller.cfg.max_cap))
+check("a 60 Hz display gives the run its own rate, not 57",
+      loop.controller.cfg.max_cap == 60 and loop.controller._clamp(300) == 60,
+      f"{loop.controller.cfg.max_cap} {loop.controller._clamp(300)}")
 engine.display.game_refresh_hz = lambda process: 144.0
+
+# At 60 Hz the 4% margin is three frames, and such a screen is usually driven at
+# 60 by the game's own lock or by vertical sync. A limit of 57 held a game below
+# the rate it already held and made the panel show one frame twice, which is the
+# one rule a 60 FPS lock must never see broken.
+slow_cfg = AdaptiveConfig(display_hz=60.0)
+check("a 60 Hz panel's ceiling is 60", slow_cfg.display_cap() == 60,
+      slow_cfg.display_cap())
+check("a 59.94 Hz panel's ceiling is 59",
+      AdaptiveConfig(display_hz=59.94).display_cap() == 59,
+      AdaptiveConfig(display_hz=59.94).display_cap())
+slow_ctl = AdaptiveController(slow_cfg, 57, now=0.0)
+check("a 60 FPS lock on a 60 Hz screen opens at 60, not under it",
+      slow_ctl.seed_cap(60.0, busy=42.0) == 60
+      and slow_ctl.seed_cap(60.0, busy=88.0) == 60,
+      f"{slow_ctl.seed_cap(60.0, busy=42.0)} {slow_ctl.seed_cap(60.0, busy=88.0)}")
+check("a card-bound 45 FPS scene still seeds into the band",
+      slow_ctl.seed_cap(45.0, busy=97.0) == 41,
+      slow_ctl.seed_cap(45.0, busy=97.0))
+check("...and the band may not climb over it", slow_ctl._clamp(300) == 60,
+      slow_ctl._clamp(300))
+check("a 75 Hz panel keeps the margin",
+      AdaptiveConfig(display_hz=75.0).display_cap() == 72,
+      AdaptiveConfig(display_hz=75.0).display_cap())
+check("60 typed and 60 read give the same ceiling",
+      AdaptiveConfig(display_hz=60.0,
+                     display_override=True).display_cap()
+      == AdaptiveConfig(display_hz=60.0).display_cap() == 60,
+      AdaptiveConfig(display_hz=60.0,
+                     display_override=True).display_cap())
+
+# A rate the player typed is not a stale reading: it wins over the game's own
+# 144 Hz display, which is how a 60 FPS limit is tried on a 144 Hz panel.
+typed = AdaptiveConfig(display_hz=60.0, display_override=True)
+typed.max_cap = 1000
+loop = prepared(typed, Cap())
+check("a typed 60 Hz holds on a 144 Hz panel",
+      loop.controller.cfg.max_cap == 60 and loop.controller._clamp(300) == 60,
+      f"{loop.controller.cfg.max_cap} {loop.controller._clamp(300)}")
+check("...and the run says whose number it is",
+      any("Display Hz box is set to 60 Hz" in note for note in loop.start_notes),
+      loop.start_notes)
+
+
+def boxed_settings(hz: float) -> AdaptiveConfig:
+    """What the window hands over when a number is typed in the Display Hz box."""
+    cfg = AdaptiveConfig(display_hz=None, display_override=hz > 20.0)
+    engine.display.resolve_display(cfg, hz if hz > 20.0 else 0.0)
+    ceiling = cfg.display_cap()
+    if ceiling is not None:
+        cfg.max_cap = min(cfg.max_cap, max(ceiling, cfg.min_cap + cfg.step))
+    return cfg
+
+
+# ...and it reaches a run that is already going, without a stop and start: the
+# band is fitted to the new ceiling from the next window.
+live = prepared(AdaptiveConfig(display_hz=144.0), Cap())
+live.applied = live.controller.cap
+live.request_config(boxed_settings(60.0))
+live._adopt_config()
+check("a typed rate reaches the cap of a run in progress",
+      live.controller.cfg.display_hz == 60.0 and live.controller.cap <= 60,
+      f"{live.controller.cfg.display_hz} {live.controller.cap}")
+check("...and the band may not climb over it",
+      live.controller._clamp(300) == 60, str(live.controller._clamp(300)))
 
 # -- 2. a ceiling lowered in the background reaches the cap it comes back to -
 # "Lowering Display Hz does not lower the cap": while the game was behind
@@ -351,6 +417,59 @@ check("a bar with nothing to scroll keeps the thumb's colour",
       f"{bar.state()} {idle}")
 bar.destroy()
 root.destroy()
+
+# -- 11. the memory note says when the window grew ------------------------
+# A report of "it grew to 150 MB after a few hours" had no line to point at, so
+# the window writes one each time its own figure climbs a step. Only that: the
+# first look records where it started, and nothing is written for a window that
+# stays where it was.
+watch = object.__new__(gui.App)
+said: list[str] = []
+watch._log_line = said.append
+watch._memory_mark = None
+real_memory = gui._own_memory_mb
+try:
+    gui._own_memory_mb = lambda: 80.0
+    watch._watch_memory()
+    check("the first look only records where the window started",
+          not said and watch._memory_mark == 80.0, f"{said} {watch._memory_mark}")
+    gui._own_memory_mb = lambda: 145.0
+    watch._watch_memory()
+    check("a step past the start is said once",
+          len(said) == 1 and "145 MB" in said[0], said)
+    watch._watch_memory()
+    check("...and not again until the next step", len(said) == 1, said)
+    gui._own_memory_mb = lambda: None
+    watch._watch_memory()
+    check("a figure that cannot be read says nothing", len(said) == 1, said)
+finally:
+    gui._own_memory_mb = real_memory
+check("the window reads a real figure for itself",
+      (gui._own_memory_mb() or 0) > 1.0, str(gui._own_memory_mb()))
+
+# -- a raise that bought frames is not a raise that bought nothing ----------
+# 2026-12-11, Wardogs: the loop probed 91 -> 102, the game delivered 98.8 FPS
+# and the 97%-of-the-new-cap test called that nothing. The cap went back to 91,
+# the hint then held it there, and busy sat at 73% for the next 14 minutes.
+def settled(from_cap: int, raised_to: int, fps: float) -> AdaptiveController:
+    cfg = AdaptiveConfig(display_hz=144.0)
+    cfg.vsync = False
+    cfg.max_cap = 138
+    ctrl = AdaptiveController(cfg, cfg.min_cap, now=0.0)
+    ctrl.cap = raised_to
+    ctrl._probe = (from_cap, raised_to)
+    ctrl.update(None, fps, now=1.0, busy=100.0 * fps / 125.0)
+    return ctrl
+
+kept = settled(91, 102, 98.8)
+check("a probe that delivered eight of its eleven frames is kept",
+      kept.cap == 102 and kept._ceiling_hint is None,
+      f"cap={kept.cap} hint={kept._ceiling_hint}")
+
+fell = settled(60, 63, 59.1)
+check("...and one that delivered none goes back, with the hint",
+      fell.cap == 60 and fell._ceiling_hint == 60,
+      f"cap={fell.cap} hint={fell._ceiling_hint}")
 
 print()
 if fails:

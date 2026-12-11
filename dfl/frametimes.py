@@ -703,6 +703,35 @@ def paced_share(rows: list[dict]) -> float | None:
     return sum(1 for v in values if v > PACED_PRESENT_MS) / len(values)
 
 
+def vsync_on(rows: list[dict]) -> bool | None:
+    """Whether the game asked the screen to wait for it, or None when unclear.
+
+    PresentMon's ``SyncInterval`` is the vblank wait each Present() asked for:
+    1 or more means vsync, 0 means "show it as soon as you can". It is the one
+    reading that separates the two cases the loop treats differently on a slow
+    screen - on the 2026-12-11 60 Hz runs every game frame read 1 while the
+    desktop read 0. A window whose frames disagree is split, and None then
+    leaves the loop with the reading it already had instead of guessing.
+    """
+    values = []
+    for row in rows:
+        raw = (row.get("SyncInterval") or "").strip().lower()
+        if raw in _NA:
+            continue
+        try:
+            values.append(int(float(raw)))
+        except ValueError:
+            continue
+    if len(values) < 20:
+        return None
+    share = sum(1 for v in values if v >= 1) / len(values)
+    if share >= 0.8:
+        return True
+    if share <= 0.2:
+        return False
+    return None
+
+
 def present_delay_ms(rows: list[dict]) -> float | None:
     """Median milliseconds spent inside Present(), or None when unreported.
 
@@ -826,6 +855,9 @@ class WindowStats:
     # The share of those presents the game was held inside Present() for: about
     # half is the same doubling, read from the frames instead of the panel.
     present_share: float | None = None
+    # Whether the game asked the screen to wait for it. On a 60 Hz screen this
+    # decides what the ceiling means, so it is read every window.
+    vsync: bool | None = None
     # Everything else this window's frames support, for tuning only: the loop
     # still steers on exactly the numbers it steered on before.
     sensors: Sensors | None = None
@@ -850,6 +882,7 @@ def window_stats(rows: list[dict], measure: bool = True) -> WindowStats:
         display_ms=stats.display_median_ms,
         present_ratio=present_ratio(rows),
         present_share=paced_share(rows),
+        vsync=vsync_on(rows),
         sensors=sensors(rows) if measure else None,
     )
 

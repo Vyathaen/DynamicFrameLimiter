@@ -234,7 +234,7 @@ import tkinter as tk  # noqa: E402
 from dfl import gui, preferences  # noqa: E402
 
 
-def open_window(hz_text, cap):
+def open_window(hz_text, cap, saved=None):
     class Window(gui.App):
         def __init__(self):
             tk.Tk.__init__(self)
@@ -243,6 +243,8 @@ def open_window(hz_text, cap):
             self.backend = "amd"
             self.prefs = preferences.Preferences(
                 Path(tempfile.mkdtemp(prefix="dfl-prefs-")) / "preferences.json")
+            if saved:
+                self.prefs.set_global("display_hz", saved)
             self._logging = False
             self.running = False
             self.cap = None
@@ -254,7 +256,8 @@ def open_window(hz_text, cap):
             self._build()
             self._fit_window()
             self.cap = cap
-            self.fields["display_hz"].set(hz_text)
+            if hz_text is not None:
+                self.fields["display_hz"].set(hz_text)
             self.update_idletasks()
 
     return Window()
@@ -284,6 +287,43 @@ try:
     print("the window with no display detected: start", start)
     check("a pre-connect start is the driver's maximum, not 1000", start == 300,
           start)
+
+    # A saved 144 Hz number carried onto a 60 Hz screen used to keep a 138
+    # frame limit over a panel that shows 60: the screen wins, and the box
+    # reads the screen again.
+    display.refresh_hz = lambda: 60.0
+    stale = open_window(None, FakeCap(), saved=144.0)
+    check("a stale saved rate is dropped at the window",
+          stale.prefs.global_profile()["display_hz"] == 0.0
+          and stale.fields["display_hz"].get() == "60",
+          f"{stale.prefs.global_profile()['display_hz']} "
+          f"{stale.fields['display_hz'].get()}")
+    check("...and the ceiling is the screen's",
+          stale._settings().display_cap() == 60, stale._settings().display_cap())
+    stale.destroy()
+    # A number above the screen is not obeyed either: a frame limit over the
+    # panel's own rate can only stay pinned.
+    over = open_window("144", FakeCap())
+    check("a rate above the screen gives the screen's ceiling",
+          over._settings().display_cap() == 60, over._settings().display_cap())
+    over.destroy()
+
+    # A rate the player typed is in the saved profile, so it wins over the
+    # game's own display. A rate only shown in the box is a reading, and does
+    # not: the game's screen stays the authority for that one.
+    window.controller = None  # what the commit reports its saved rate to
+    display.refresh_hz = lambda: 144.0
+    window.fields["display_hz"].set("144")
+    check("a detected rate is not an override",
+          window._settings().display_override is False)
+    window.fields["display_hz"].set("60")
+    window._commit_field("display_hz")
+    typed = window._settings()
+    print("typed 60 Hz: override", typed.display_override, "ceiling",
+          typed.display_cap())
+    check("a typed rate is kept as an override",
+          typed.display_override is True and typed.display_cap() == 60,
+          f"{typed.display_override} {typed.display_cap()}")
     window.destroy()
 finally:
     display.refresh_hz = real_refresh

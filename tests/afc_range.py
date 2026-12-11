@@ -82,7 +82,7 @@ check("no display: stops moving", not settled(moves, 45), f"{len(settled(moves, 
 print(f"     moves: {moves}")
 # A card that really does 1000: the loop may sit at the driver's top.
 ctl, moves, busy = run(480, 1000, 1000, 1200)
-check("a card faster than the panel stops at the ceiling", ctl.cap == 460,
+check("a card faster than the panel stops at the ceiling", ctl.cap == 452,
       f"cap {ctl.cap}")
 
 # fit_bounds has to let the panel through rather than cut it to 300.
@@ -90,7 +90,7 @@ cfg = AdaptiveConfig()
 ctl = AdaptiveController(cfg, 900, now=0.0)
 cfg.display_hz = 480.0
 ctl.fit_bounds(30, 1000, 900.0)
-check("fit_bounds keeps a 480 Hz ceiling", cfg.max_cap == 460, f"max_cap {cfg.max_cap}")
+check("fit_bounds keeps a 480 Hz ceiling", cfg.max_cap == 452, f"max_cap {cfg.max_cap}")
 check("fit_bounds clamps the cap into it", ctl.cap <= 460, f"cap {ctl.cap}")
 cfg2 = AdaptiveConfig()
 ctl2 = AdaptiveController(cfg2, 900, now=0.0)

@@ -77,7 +77,7 @@ window.show_after("wardogs.exe", [], stats, "21:49")
 
 assert str(window.heading.cget("text")) == "wardogs.exe"
 
-assert str(window.subheading.cget("text")).startswith("60 s without DFL")
+assert str(window.subheading.cget("text")).startswith("each half is 60 s")
 
 assert str(window.before_time.cget("text")) == "recorded at 21:47"
 

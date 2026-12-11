@@ -3,6 +3,60 @@
 Every version, newest first. The notes on each GitHub release are an excerpt of
 this file.
 
+## 0.4.1
+
+- **The sentence about a frame limit that will not hold names the right control
+  panel.** On an NVIDIA card it said "this game's own AMD Software profile owns
+  Radeon Chill for it", which is a panel that machine does not have. It now says
+  "this game's own profile in NVIDIA Control Panel sets its own frame rate
+  limit", and keeps the Radeon words for an AMD card. Found in a report from an
+  RTX 3070 Ti.
+- **A frame limit that raised the rate is no longer called a raise that bought
+  nothing.** The test wanted 97% of the new limit, so a probe from 91 to 102
+  that delivered 98.8 FPS was rolled back and then held at 91 for 13 minutes
+  while the card sat at 73% busy (Wardogs, 2026-12-11). A raise now counts as
+  bought when the rate rises 2% over the limit it came from, or reaches 95% of
+  the new one.
+
+## 0.4.0
+
+- **Vsync and FreeSync now decide what the frame limit is for.** DFL reads
+  vsync from the game's own frames and FreeSync from the driver, and treats the
+  three setups differently.
+- **Vsync on, a 60 Hz screen, FreeSync off: DFL adds no frame limit.** The
+  screen holds the rate itself, so a second limit at the same number is one cap
+  too many. DFL writes its limit, then hands the driver back your own settings
+  and stays out. It takes the limit up again when vsync goes off.
+- **Vsync off on that screen: 60 is no ceiling.** Frames above 60 are not
+  shown, but the newest one has the lowest delay, so the loop climbs above 60
+  and stops just before the card is pinned.
+- **FreeSync on: the vsync state stops mattering.** The limit is the same few
+  percent under the refresh rate on every screen, 57 on a 60 Hz one, 138 on a
+  144 Hz one. A game locked to 60 on a 144 Hz FreeSync screen is steered
+  against the screen's rate, not the game's lock.
+- **A run no longer ends itself when it hands the limit back.** The window that
+  released the limit kept steering against a limit that was no longer in the
+  driver, and the run stopped there - the button went back to **Start DFL** in
+  the middle of the game. It now reports that window's frames and carries on.
+- **Vsync off opens the frame limit band again.** The run had narrowed its top
+  limit to the screen, so after vsync went off the limit stayed at 60 while the
+  game ran at 160. The band now opens to the driver's maximum, and the limit is
+  taken up from what the game delivers.
+- **The vsync sentence uses the number of the window it appears in.** It said
+  "stays at 57" in the window that wrote "frame limit -> 60".
+- **The session log records why a run ended.** A run that stopped by itself left
+  a plain stop line; it now writes the reason, and the panel's message is no
+  longer the only copy.
+- **One copy at a time.** Starting DFL again brings the window that is already
+  open to the front instead of opening a second panel on the same driver
+  setting. A command line still runs while the panel is open.
+- **A saved Display Hz the screen does not have is dropped at start,** and a
+  typed rate is clamped to the screen's own, so an old 144 is not used on a 60 Hz
+  panel.
+- **The installer's last step starts DFL through the shell,** so a Setup started
+  without elevation asks for it instead of showing "Unable to execute file"
+  (error 740).
+
 ## 0.3.4
 
 - **The panel opens at once from the tray.** The window read what other

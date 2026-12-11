@@ -10,13 +10,17 @@ on the second after the decision, which is the 0.2-0.4 s the driver needs plus
 the rest of the window.
 
 Three 30 s routes below are the sky/ground shapes the loop was built on. Only
-comparisons across rows mean anything: the model has one-second resolution, so
-its absolute pinned figures are worse than the driver's.
+comparisons across rows mean anything: the policy decides once a second, as it
+does live, so its absolute pinned figures are worse than the driver's. A
+session recorded by this build also carries each second on a ten-point grid
+(``"grid"``), and then busy and delivered frames are counted per tenth: the
+decision is still one per second, but a second that was healthy at its start
+and pinned at its end no longer averages into one innocent figure.
 
   fixed floor  the number a player lands on by trial: just under the route's
                slowest second, so it never pins and never uses the light parts
   fixed avg    the number the loop itself delivered, i.e. hindsight-picked, and
-               what `afc bench` currently compares against
+               what `dfl bench` currently compares against
 
 Whole play sessions live in ``routes/*.json``, one file per game, rebuilt from
 the newest session log by ``--refresh``. The app keeps only the newest five
@@ -36,7 +40,8 @@ refresh, so a named session is the only log that refresh will read.
 
 A route is the card's natural rate per second, recovered from the logged cap and
 busy (cap * 100 / busy) where the cap was binding, and the delivered rate where
-the scene was the limit. Menus, loads and the panel ceiling are left out: those
+the scene was the limit. The same recovery is applied to each tenth of a second
+when the log carries it, which is what the grid is. Menus, loads and the panel ceiling are left out: those
 seconds say nothing about a cap that is meant to bind in gameplay.
 
 That figure is GPU-bound: it is what the card would reach with every frame to
@@ -55,7 +60,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from afc.controller import AdaptiveConfig, AdaptiveController
+from dfl.controller import AdaptiveConfig, AdaptiveController
 
 ROUTES = {
     "sky/ground a": [90.2, 115.2, 107.0, 97.7, 99.1, 91.5, 110.8, 124.0, 93.5,
@@ -128,19 +133,37 @@ def _score(caps: list[int], busy: list[float], fps: list[float]) -> dict:
     }
 
 
-def simulate(rates: list[float], cfg: AdaptiveConfig) -> dict:
-    ctrl = AdaptiveController(cfg, cfg.min_cap)
+def simulate(rates: list[float], cfg: AdaptiveConfig,
+             grid: list[list[float]] | None = None) -> dict:
+    """Score one policy on one route, one decision per second.
+
+    ``grid`` holds each second's rate on the finer grid the log recorded. The
+    policy still takes a single decision per second - that is how it runs - but
+    the busy and delivered figures it is scored on are then counted per slice,
+    so the tenths of a second that the cap was wrong show up as themselves
+    instead of being averaged away.
+    """
+    ctrl = AdaptiveController(cfg, cfg.min_cap, now=0.0)
     ctrl.cap = ctrl.seed_cap(rates[0])
     applied = ctrl.cap
     caps: list[int] = []
     busy: list[float] = []
     fps: list[float] = []
     for second, rate in enumerate(rates):
-        level = min(100.0, 100.0 * applied / rate)
-        busy.append(level)
-        fps.append(min(float(rate), float(applied)))
+        slices = (grid[second] if grid and second < len(grid) and grid[second]
+                  else [float(rate)])
+        seen_busy = 0.0
+        seen_fps = 0.0
+        for piece in slices:
+            piece = max(1.0, float(piece))
+            level = min(100.0, 100.0 * applied / piece)
+            busy.append(level)
+            fps.append(min(piece, float(applied)))
+            seen_busy += level
+            seen_fps += fps[-1]
         caps.append(applied)
-        raised = ctrl.update(None, fps[-1], now=float(second), busy=level)
+        raised = ctrl.update(None, seen_fps / len(slices), now=float(second),
+                             busy=seen_busy / len(slices))
         if raised is not None:
             applied = raised
     out = _score(caps, busy, fps)
@@ -165,7 +188,7 @@ def _row(name: str, row: dict) -> str:
 # -- session routes --------------------------------------------------------
 
 def session_dir() -> Path:
-    return Path(os.environ.get("LOCALAPPDATA", "")) / "AdaptiveFrameLimiter"
+    return Path(os.environ.get("LOCALAPPDATA", "")) / "DynamicFrameLimiter"
 
 
 def session_logs() -> list[Path]:
@@ -194,8 +217,33 @@ def rate_from_window(window: dict) -> float | None:
     return max(float(fps), cap * 100.0 / min(busy, 99.5))
 
 
-def route_from_log(path: Path, process: str | None) -> list[float] | None:
+def grid_from_window(record: dict) -> list[float]:
+    """Each tenth's natural rate for one logged second, from its own numbers.
+
+    The log carries (fps, busy) per slice and the cap the second ran under, so
+    the rate is recovered the same way it is for a whole second. A slice with
+    no frames, or one that reported no GPU time, is dropped rather than filled
+    in: a missing measurement is not evidence of headroom.
+    """
+    cap = record.get("cap")
+    out: list[float] = []
+    for item in record.get("steps") or ():
+        try:
+            fps, busy = item
+        except (TypeError, ValueError):
+            continue
+        if not fps or not cap or busy is None:
+            continue
+        if busy >= 99.5:
+            out.append(round(float(fps), 1))
+        else:
+            out.append(round(max(float(fps), cap * 100.0 / min(float(busy), 99.5)), 1))
+    return out
+
+
+def route_from_log(path: Path, process: str | None) -> tuple[list[float], list[list[float]]] | None:
     rates: list[float] = []
+    grid: list[list[float]] = []
     seen = ""
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -215,13 +263,14 @@ def route_from_log(path: Path, process: str | None) -> list[float] | None:
         rate = rate_from_window(record)
         if rate is not None:
             rates.append(round(rate, 1))
+            grid.append(grid_from_window(record))
     if process and seen.lower() != process.lower():
         return None
-    return rates
+    return rates, grid
 
 
-def expected(rates: list[float]) -> dict:
-    row = simulate(rates, SESSION_CFG)
+def expected(rates: list[float], grid: list[list[float]] | None = None) -> dict:
+    row = simulate(rates, SESSION_CFG, grid)
     return {"fps": round(row["fps"], 1), "pinned": round(row["pinned"], 1),
             "band": round(row["band"], 1)}
 
@@ -255,22 +304,32 @@ def refresh(which: list[str]) -> int:
             continue
         process = meta.get("process")
         pinned = meta.get("session")
-        best: tuple[float, Path, list[float]] | None = None
+        best: tuple[float, Path, list[float], list[list[float]]] | None = None
         for log in session_logs():
             if pinned and log.name != pinned:
                 continue
-            rates = route_from_log(log, process)
-            if not rates or len(rates) < 120:
+            route = route_from_log(log, process)
+            if not route:
+                continue
+            rates, grid = route
+            if len(rates) < 120:
                 continue
             stamp = log.stat().st_mtime
             if best is None or stamp > best[0]:
-                best = (stamp, log, rates)
+                best = (stamp, log, rates, grid)
         if best is None:
             print(f"{name}: no session log of {process} with 120+ gameplay "
                   f"seconds left — kept as recorded")
             continue
-        _, log, rates = best
+        _, log, rates, grid = best
         meta["rates"] = rates
+        # A log from a build that did not record tenths leaves the key out
+        # rather than writing a grid of empty seconds the model would fall back
+        # from anyway.
+        if any(grid):
+            meta["grid"] = grid
+        else:
+            meta.pop("grid", None)
         meta["source"] = log.name
         # The date the session started, from its name, so an archived copy
         # records the play date rather than the day it was copied.
@@ -280,11 +339,12 @@ def refresh(which: list[str]) -> int:
         meta["seconds"] = len(rates)
         meta["natural"] = {"min": min(rates), "max": max(rates),
                            "mean": round(statistics.fmean(rates), 1)}
-        meta["expected"] = expected(rates)
+        meta["expected"] = expected(rates, meta.get("grid"))
         write_session_route(meta)
         print(f"{name}: {log.name}, {len(rates)} s, natural "
               f"{min(rates):.0f}..{max(rates):.0f} FPS, expected "
-              f"{meta['expected']['fps']} FPS / {meta['expected']['pinned']}% pinned")
+              f"{meta['expected']['fps']} FPS / {meta['expected']['pinned']}% pinned"
+              f"{'' if 'grid' in meta else ' (one-second rows)'}")
     return 0
 
 
@@ -298,7 +358,7 @@ def check() -> int:
     print(f"{'game':<22} {'fps':>6} {'want':>6} {'pinned':>7} {'want':>6} "
           f"{'band':>6} {'want':>6}  verdict")
     for name, meta in routes.items():
-        row = simulate(meta["rates"], SESSION_CFG)
+        row = simulate(meta["rates"], SESSION_CFG, meta.get("grid"))
         want = meta.get("expected") or {}
         ok = row["fps"] >= want.get("fps", 0.0) * (1.0 - FPS_TOLERANCE) and \
             row["pinned"] <= want.get("pinned", 100.0) + PINNED_TOLERANCE
@@ -364,14 +424,16 @@ def main(argv: list[str] | None = None) -> int:
 
     for name, meta in load_session_routes().items():
         rates = meta["rates"]
-        base = simulate(rates, SESSION_CFG)
+        base = simulate(rates, SESSION_CFG, meta.get("grid"))
+        grid_note = " (0.1 s grid)" if any(meta.get("grid") or ()) else ""
         print(f"\n=== {name} ({meta.get('process', '?')}): {len(rates)} s of "
-              f"gameplay, uncapped {min(rates):.0f}..{max(rates):.0f} FPS, "
+              f"gameplay{grid_note}, uncapped {min(rates):.0f}..{max(rates):.0f} FPS, "
               f"{statistics.fmean(rates):.1f} average, from {meta.get('source', '?')} ===")
         print(header)
         print(_row(f"fixed {round(base['fps'])} avg", simulate_fixed(rates, round(base["fps"]))))
         for name_, overrides in POLICIES.items():
-            print(_row(name_, simulate(rates, replace(SESSION_CFG, **overrides))))
+            print(_row(name_, simulate(rates, replace(SESSION_CFG, **overrides),
+                                       meta.get("grid"))))
 
     print("\n=== both games, shipped config (python replay_route.py --check) ===")
     return check()

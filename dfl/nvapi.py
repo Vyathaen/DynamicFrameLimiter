@@ -415,6 +415,10 @@ class NvidiaCap:
     not know which vendor it is steering.
     """
 
+    # See ``ChillCap.backend``: the words a note uses depend on the driver, and
+    # this is the one fact the loop needs about which vendor it is steering.
+    backend = "nvidia"
+
     def __init__(self) -> None:
         self._api = _Nvapi()
         _check("NvAPI_Initialize", self._api.initialize())

@@ -18,8 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import display, frametimes, learning
-from .controller import opening_cap
+from . import adlx_chill, display, frametimes, learning
+from .controller import WHOLE_RATE_HZ, opening_cap
 
 def _self_names() -> set[str]:
     """This program's own process names, which are never the game."""
@@ -645,6 +645,11 @@ def poll_tripwire(cap, controller, drop_percent: float, window: float,
 # and small enough that a session log still costs about a kilobyte a second.
 STEPS_PER_WINDOW = 10
 
+#: How much of the card a window has to use before the screen is called the
+#: limit. A card at a few percent busy is a desktop, not a scene, and its rate
+#: with the whole frame to itself is a figure divided by almost zero.
+PANEL_BOUND_MIN_BUSY = 10.0
+
 
 @dataclass
 class WindowEvent:
@@ -805,6 +810,21 @@ class FrameLoop:
         self._limited_rate: float | None = None
         self._limited_windows = 0
         self._limited_said = False
+        # Whether the window has been told that the screen, not the card, is
+        # what holds the frame rate down.
+        self._panel_bound_said = False
+        # Whether vsync is holding a whole-rate screen, so the ceiling stands
+        # and the tripwire (which runs before the frames arrive) stays out too.
+        self._vsync_hold = False
+        # The last vsync reading that changed, for the sentence about it.
+        self._vsync_now: bool | None = None
+        # vsync on a screen that does not vary its rate: the screen holds the
+        # rate, so DFL has taken its own limit off the driver and stays out.
+        self._released = False
+        self._vsync_only = False
+        # Windows in a row asking for the opposite of the state in force: see
+        # _wants_release.
+        self._release_flip = 0
         # When a cap with no grip was last landed on the rate, and that rate;
         # and how many steps down in a row have changed nothing.
         self._landed: tuple[float, float] | None = None
@@ -863,7 +883,26 @@ class FrameLoop:
         # window already holds is used when there is nothing to ask (the game has
         # not mapped a window yet, or the panel reports nothing usable).
         asked = self.controller.cfg.display_hz
-        game_hz = display.game_refresh_hz(process)
+        read_hz = display.game_refresh_hz(process)
+        # A rate the player typed is theirs: it wins over the screen the game is
+        # on, because lowering it on purpose is how a 60 FPS limit is tried on a
+        # 144 Hz panel. The game's display is the answer only when no number was
+        # typed, and then it is the authority in both directions.
+        overridden = bool(getattr(self.controller.cfg, "display_override", False))
+        game_hz = None if overridden else read_hz
+        # VRR (FreeSync) is what decides whether the screen's rate is a wall at
+        # all, and the answer belongs in the config before the ceiling is
+        # resolved (see AdaptiveConfig.display_cap). It is read once, here: the
+        # display does not change mid-run, and a driver that will not say is
+        # None rather than a guess.
+        vrr = None
+        reader = getattr(self.cap, "freesync_on", None)
+        if callable(reader):
+            try:
+                vrr = reader()
+            except Exception:  # noqa: BLE001 - an unreadable display is no failure
+                vrr = None
+        self.controller.cfg.vrr = vrr
         self.display_cap = display.resolve_display(self.controller.cfg, game_hz)
         # The rate the panel is fed, before frame generation halves it: what the
         # Display Hz box and the game's own display both name.
@@ -881,7 +920,12 @@ class FrameLoop:
                 int(self.cap.max_limit),
                 max(int(self.display_cap),
                     int(ceiling_cfg.min_cap) + int(ceiling_cfg.step)))
-        if game_hz and asked and abs(game_hz - asked) >= 1.0:
+        if overridden:
+            self.start_notes.append(
+                f"the Display Hz box is set to {asked:g} Hz: the frame limit "
+                "stays under your number"
+                + (f", not the game's {read_hz:g} Hz display" if read_hz else ""))
+        elif game_hz and asked and abs(game_hz - asked) >= 1.0:
             self.start_notes.append(
                 f"the game is on a {game_hz:g} Hz display: the ceiling follows "
                 f"it, not the {asked:g} Hz the panel box had")
@@ -1138,6 +1182,12 @@ class FrameLoop:
         not a slower hand-back: a cap that was handed back is not re-armed for
         BACKGROUND_HOLD_S, so the next flap cannot write the 30 again.
         """
+        if self._vsync_hold:
+            # A run that handed its limit back to the driver (vsync holding a
+            # screen that does not vary its rate) has no cap to lower, and
+            # writing one here would be the second cap that case exists to
+            # avoid.
+            return applied, ""
         wanted = self.controller.cfg.background_fps
         if not self.process_name:
             return applied, ""
@@ -1234,6 +1284,88 @@ class FrameLoop:
         """Write the dynamic frame limit."""
         self.applied = self.cap.apply_cap(target)
         return self.applied
+
+    def _wants_release(self, vsync: bool | None) -> bool:
+        """Whether this window asks for DFL's own limit to be handed back.
+
+        Only vsync on a screen that does not vary its rate does that: the screen
+        holds the rate, so a second limit at the same number has nothing to do.
+
+        Two windows in a row, and a window with no reading keeps the state it
+        found, because this decision writes and unwrites the driver cap. A
+        window of frames that do not agree, or one that is too short to say,
+        used to flip it: on 2026-12-11 that showed up as a stutter that repeated
+        every second, and it was DFL's own limit coming and going.
+        """
+        cfg = self.controller.cfg
+        if vsync is None:
+            wanted = self._vsync_only
+        else:
+            wanted = bool(vsync and cfg.vrr is False
+                          and cfg.display_hz is not None
+                          and float(cfg.display_hz) <= WHOLE_RATE_HZ)
+        if wanted == self._vsync_only:
+            self._release_flip = 0
+            return wanted
+        self._release_flip += 1
+        if self._release_flip < 2:
+            return self._vsync_only
+        self._release_flip = 0
+        return wanted
+
+    def _release_limit(self) -> None:
+        """Take DFL's own frame limit off the driver; the screen holds the rate.
+
+        vsync on a screen that does not vary its rate caps the game at the
+        refresh by itself, so a second limit at the same number is one cap too
+        many (2026-12-11). The player's own settings are what comes back - the
+        snapshot the window saved before the run - and the driver's top is the
+        fallback when there is none to put back: at the screen's rate it holds
+        nothing, which is as close to no limit as this can get.
+        """
+        state = None
+        try:
+            state = adlx_chill.load_snapshot()
+        except Exception:  # noqa: BLE001 - a missing snapshot is not a failure
+            state = None
+        if state is not None:
+            try:
+                self.cap.restore(state)
+                self.applied = None
+                self._previous = None
+                self._previous_busy = None
+                return
+            except Exception:  # noqa: BLE001 - an unusable snapshot is no failure
+                pass
+        self.applied = self._apply(int(self.cap.max_limit))
+        self._previous = None
+        self._previous_busy = None
+
+    def _vsync_sentence(self, kind: str) -> str:
+        """The sentence a vsync change earns, in the numbers of this window.
+
+        Built here rather than where the change was read: a window that also
+        moved the cap used to say "stays at 57" next to "frame limit -> 60"
+        (2026-12-11), because the number was taken before the step.
+        """
+        applied = self.applied
+        if kind == "vrr":
+            return (f"vsync is {'on' if self._vsync_now else 'off'}: the screen "
+                    f"varies its rate, so the ceiling stays at {applied}")
+        if kind == "released":
+            return ("vsync is on and the screen does not vary its rate: the "
+                    "screen holds the rate by itself, so DFL is not adding a limit")
+        if kind == "retaken":
+            return ("vsync is off or the screen varies its rate: DFL takes the "
+                    f"frame limit up again (-> {applied})")
+        if kind == "on":
+            return ("vsync is on: the screen holds the rate itself, so the "
+                    f"frame limit stays at {applied}")
+        if kind == "off":
+            return ("vsync is off: the screen is not a ceiling now, so the "
+                    f"frame limit may run above {self._panel_hz:g} for a lower "
+                    "delay")
+        return ""
 
     def _set_panel_rate(self, hz: float) -> int | None:
         """Use ``hz`` as the rate the panel is fed; return a cap to write, if any.
@@ -1385,6 +1517,46 @@ class FrameLoop:
         return (f"{self.process_name} is holding {fps:.0f} FPS by itself with the "
                 f"GPU at {busy:.0f}%: the frame limit at {self.applied} has nothing to "
                 "steer")
+
+    def _note_panel_bound(self, render: float | None = None,
+                          busy: float | None = None) -> str:
+        """Say once that the screen, not the card, is what holds the rate down.
+
+        A card 10% faster than the panel cannot put the band's 89-94% busy on
+        any cap the panel allows: the frames above the refresh are rendered and
+        never shown, so the GPU reading under the ceiling is low by construction.
+        Without the sentence that reads as headroom the loop failed to use, and
+        the question it raises - why is the card at 55%? - has one answer.
+
+        The sentence has to name a real scene, or it is a nonsense figure said at
+        the wrong moment. On the 2026-12-11 60 Hz run it fired on the desktop at
+        the start, with the card at 1.8% busy: "this scene could run 3418 FPS".
+        Three guards keep it for gameplay. A window that presented well above
+        the limit is a menu or a loading path, not a scene held by the screen. A
+        window where the card did almost nothing is a desktop, and its busy is
+        too small to divide by. And the card has to be at the limit, not under it.
+
+        It is said once per run. The state is a fact about the scene and the
+        screen, not a decision, so repeating it every second would be noise.
+        """
+        if self._panel_bound_said or not self.controller.panel_bound:
+            return ""
+        ceiling = self.display_cap or self.controller.cfg.display_cap()
+        if not ceiling:
+            return ""
+        if busy is None or busy < PANEL_BOUND_MIN_BUSY:
+            return ""
+        if render is not None and render > ceiling * 1.05:
+            return ""
+        # The figure is this window's own: busy b at cap C means C * 100 / b
+        # with the whole frame to itself. The controller's estimate is one
+        # window older here, and on the 2026-12-11 run it was measured on the
+        # desktop: a game window at 56.6% busy was said to reach 1758 FPS.
+        natural = float(self.controller.cap) * 100.0 / float(busy)
+        self._panel_bound_said = True
+        return (f"the screen is the limit here: this scene could run "
+                f"{natural:.0f} FPS and the screen shows {ceiling} FPS at most, "
+                "so the idle GPU is the screen's doing")
 
     def _learned_cap(self) -> int | None:
         """The cap this title last settled at, or None when nothing is learned.
@@ -1624,11 +1796,26 @@ class FrameLoop:
             # the setting, which no write from here can get past.
             self._unheld_off = True
             return (f"the {self.applied} frame limit keeps being taken back while "
-                    f"{self.process_name} runs at {fps:.0f} FPS: this game's own "
-                    "AMD Software profile owns Radeon Chill for it, and the frame limit "
-                    "cannot be written past that")
+                    f"{self.process_name} runs at {fps:.0f} FPS: "
+                    + self._unheld_owner())
         return (f"the {self.applied} frame limit is not holding ({fps:.0f} FPS): "
                 + self._reassert_cap())
+
+    def _unheld_owner(self) -> str:
+        """Who owns the frame limit this game is not being held to.
+
+        Both vendors keep a per-game profile that can carry its own frame rate
+        limit, and the one written here is the base profile: the per-game one
+        wins. The two name it differently, and this said "AMD Software profile
+        owns Radeon Chill" on every card - on 2026-12-11 an NVIDIA report named
+        a control panel that machine does not have.
+        """
+        if getattr(self.cap, "backend", "amd") == "nvidia":
+            return ("this game's own profile in NVIDIA Control Panel sets its "
+                    "own frame rate limit, and the frame limit written here "
+                    "cannot get past it")
+        return ("this game's own AMD Software profile owns Radeon Chill for "
+                "it, and the frame limit cannot be written past that")
 
     def _reassert_cap(self) -> str:
         """Write the cap the game is not being held to, once more.
@@ -1787,7 +1974,7 @@ class FrameLoop:
                              else None)
                 fired = False
                 tripwire_event = ""
-                if not self._background:
+                if not self._background and not self._vsync_hold:
                     self.applied, fired, tripwire_event = poll_tripwire(
                         self.cap, self.controller, self.tripwire, self.window,
                         self.applied, armed_fps, self.power.current(), stop,
@@ -1902,6 +2089,48 @@ class FrameLoop:
                 empty = 0
                 silent = 0
                 self._gone_since = None
+                # vsync decides what a slow screen's ceiling means (see
+                # AdaptiveConfig.display_cap): with it on the screen holds the
+                # rate and the loop stays out; with it off a 60 Hz screen is no
+                # ceiling, and the driver's own range opens up for the climb.
+                vsync = getattr(stats, "vsync", None)
+                cfg = self.controller.cfg
+                vsync_kind = ""
+                if vsync is not None and vsync != cfg.vsync:
+                    self._vsync_now = vsync
+                    cfg.vsync = vsync
+                    self.controller.fit_bounds(self.cap.min_limit,
+                                               self.cap.max_limit, 0.0)
+                    self.display_cap = cfg.display_cap()
+                    if self.display_cap is None:
+                        # A whole-rate screen with vsync off is no ceiling, so
+                        # the band opens back up to what the driver allows. The
+                        # run narrowed max_cap to the screen when it started,
+                        # and a band still under the screen's rate leaves the
+                        # loop unable to climb at all (2026-12-11: vsync off,
+                        # the game ran at 160, and the limit sat at 60).
+                        cfg.max_cap = int(self.cap.max_limit)
+                    moved = self.controller.adopt(cfg)
+                    # A released run has no limit of its own in the driver, so a
+                    # write here would be the second limit that case exists to
+                    # remove.
+                    if (moved is not None and moved != self.applied
+                            and not self._released):
+                        self.applied = self._apply(moved)
+                        self._previous = None
+                        self._previous_busy = None
+                    if cfg.vrr is True:
+                        vsync_kind = "vrr"
+                    elif vsync and self._released:
+                        vsync_kind = "released"
+                    elif vsync:
+                        vsync_kind = "on"
+                    else:
+                        vsync_kind = "off"
+                if vsync is not None:
+                    self._vsync_hold = bool(
+                        vsync and cfg.display_hz is not None
+                        and float(cfg.display_hz) <= WHOLE_RATE_HZ)
                 power = self.cap.read_power()
                 self.power.observe(power)
                 fps = stats.fps
@@ -1946,6 +2175,51 @@ class FrameLoop:
                     # utilisation sample stands in: coarser, but present on every
                     # card.
                     busy = self.cap.read_usage()
+                # vsync on a screen that does not vary its rate: the screen caps
+                # the game at its own rate, so a limit at the same number is one
+                # cap too many (2026-12-11). DFL hands the driver its own
+                # settings back and stays out until that stops being true.
+                only = self._wants_release(vsync)
+                self._vsync_only = only
+                self.controller.released = only
+                if only and not self._released:
+                    self._released = True
+                    self._release_limit()
+                    vsync_kind = "released"
+                elif not only and self._released:
+                    self._released = False
+                    target = self.controller.seed_cap(render, busy)
+                    self.applied = self._apply(target)
+                    self.controller.note_external_cap(self.applied)
+                    self._previous = None
+                    self._previous_busy = None
+                    vsync_kind = "retaken"
+                if self._released:
+                    # No limit of DFL's is in the driver, so this window has
+                    # nothing to steer: the screen holds the rate. The frames are
+                    # still reported, and the next window asks again whether that
+                    # is still true. Steering here read a limit that was not
+                    # there and ended the whole run on 2026-12-11: the window that
+                    # handed the limit back was the window the panel went back to
+                    # "Start DFL" by itself.
+                    columns = None
+                    if not self._columns_logged:
+                        columns = session.columns or None
+                        if columns:
+                            self._columns_logged = True
+                    if self.trace is not None:
+                        self.trace.write(own)
+                    on_window(WindowEvent(time.monotonic() - started_at,
+                                          stats.fps, busy, power, None,
+                                          stats.stalls,
+                                          self._logged(self._vsync_sentence(
+                                              vsync_kind)),
+                                          not fired, False, stats.display_ms,
+                                          frametimes.steps(own, STEPS_PER_WINDOW),
+                                          columns, stats.sensors))
+                    if on_rows is not None:
+                        on_rows(rows)
+                    continue
                 # The rate the cap is compared with is the rate the panel is fed,
                 # and frame generation feeds it twice for every frame the game
                 # presents. Settled before this window can step the cap.
@@ -2047,7 +2321,7 @@ class FrameLoop:
                     note = f"frame limit -> {self.applied} (seeded from {measured})"
                     self._previous = None
                     self._previous_busy = None
-                elif (not fired and self.display_cap
+                elif (not fired and self.display_cap and self.applied
                         and render > self.applied * 1.5
                         and self.controller.seed_cap(render, busy) > self.applied
                         and not self._reseed_repeats(render)):
@@ -2066,7 +2340,7 @@ class FrameLoop:
                     self.applied = self._apply(reseed)
                     note = (f"frame limit -> {self.applied} (frame rate was {render:.0f}, "
                             "well above the frame limit)")
-                elif not fired and self._unheld_windows:
+                elif not fired and self._unheld_windows and not self._vsync_hold:
                     # The cap is not in force, so this window is not a measurement
                     # of where it belongs: the card is saturated by frames the cap
                     # never held. Stepping on those walks the number to the floor,
@@ -2078,7 +2352,7 @@ class FrameLoop:
                 elif not fired:
                     new_cap = self.controller.update(None, render, busy=busy,
                                                      hitches=stats.hitches, stalls=stats.stalls,
-                                                     spread=spread)
+                                                     spread=spread, vsync=vsync)
                     # A step down is only a step when the cap is under the rate
                     # the game reaches; above it the walk changes nothing and
                     # the number is landed on the rate instead (see _land_below).
@@ -2122,9 +2396,11 @@ class FrameLoop:
                         and not foreign):
                     # The sentence about a rate the game is holding by itself,
                     # never a step: the cap it is under is already doing nothing.
+                    note = self._merged(note, self._vsync_sentence(vsync_kind))
                     note = self._merged(note, generated)
                     note = self._merged(note, self._note_self_limited(
                         render, busy, spread))
+                    note = self._merged(note, self._note_panel_bound(render, busy))
                 note = self._merged(note, alarm)
                 # A cap that survives several clean windows is one this title can
                 # be held at, and the one it was held at for most of the run is

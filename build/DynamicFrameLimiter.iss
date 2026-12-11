@@ -89,8 +89,13 @@ Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 
 [Run]
-; The installer is already elevated, so the app starts without a second prompt.
-Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+; The app's own manifest asks for administrator, so it can only ever start
+; elevated. Setup is normally elevated too and the app then starts with no
+; second prompt - but if Setup was somehow started without it, a plain
+; CreateProcess fails with error 740 and the player sees "Unable to execute
+; file". shellexec goes through the shell instead, so Windows asks for the
+; elevation the app needs rather than refusing to start it.
+Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent shellexec
 
 [Code]
 // A copy left in the tray holds the exe and its PresentMon open, and this app
