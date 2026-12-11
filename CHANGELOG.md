@@ -5,18 +5,13 @@ this file.
 
 ## 0.4.1
 
-- **The sentence about a frame limit that will not hold names the right control
-  panel.** On an NVIDIA card it said "this game's own AMD Software profile owns
-  Radeon Chill for it", which is a panel that machine does not have. It now says
-  "this game's own profile in NVIDIA Control Panel sets its own frame rate
-  limit", and keeps the Radeon words for an AMD card. Found in a report from an
-  RTX 3070 Ti.
-- **A frame limit that raised the rate is no longer called a raise that bought
-  nothing.** The test wanted 97% of the new limit, so a probe from 91 to 102
-  that delivered 98.8 FPS was rolled back and then held at 91 for 13 minutes
-  while the card sat at 73% busy (Wardogs, 2026-12-11). A raise now counts as
-  bought when the rate rises 2% over the limit it came from, or reaches 95% of
-  the new one.
+- **The frame limit no longer stays too low after a raise.** Sometimes DFL raised
+  the limit, the game gained some frames but fewer than expected, and DFL put
+  the limit back and kept it low for the rest of the run. It now counts the
+  frames it did gain and keeps climbing.
+- **The note about your driver matches your card.** When a game keeps its own
+  frame limit, DFL tells you where that limit lives. On NVIDIA cards it named
+  AMD Software. It now names NVIDIA Control Panel.
 
 ## 0.4.0
 
