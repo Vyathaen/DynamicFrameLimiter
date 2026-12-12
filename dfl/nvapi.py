@@ -13,18 +13,33 @@ available setting ids are enumerated at open time, matched by name, written, and
 read straight back: a limiter that quietly refuses the write is reported instead
 of leaving the loop steering a cap that is not there.
 
-This is a prototype: the base profile applies to every application rather than
-to one game, and the value encoding below is the one the read-back confirms.
+A game that has its own profile in the driver is steered through that profile,
+not the base one. The base profile only applies to an application with no
+profile of its own: writing the limit there while the game's profile sits over
+it changed a number the game never read, and the read-back passed because it
+asked the same base profile (2026-12-11: SCUM ran at 115 FPS against a limit of
+84 for a whole session). `set_game` finds the profile the driver would apply to
+the running game, moves the limit there, and a record on disk says what that
+profile held so a restore - in this process or the next one - can put it back.
+
 `dfl nvidia-probe` prints what this driver actually offers, which is the first
 thing to look at on a machine this has never run on.
 """
 from __future__ import annotations
 
 import ctypes
+import json
+import os
 from ctypes import wintypes
 from dataclasses import dataclass
 
-from .adlx_chill import AdlxError, ChillState, load_snapshot
+from .adlx_chill import DATA_DIR, AdlxError, ChillState, load_snapshot
+
+# What the game's own profile held before this app moved its limit, so a restore
+# - `dfl restore`, the supervisor after a crash, or the next launch - can put it
+# back. Kept beside the driver snapshot, and separate from it: the snapshot
+# describes the base profile, this describes one game's.
+GAME_RECORD = DATA_DIR / "nvidia_game.json"
 
 # The same error the AMD path raises: everything above this module catches one
 # driver-error type, whichever vendor produced it.
@@ -157,7 +172,61 @@ ENTRY_IDS = {
     "NvAPI_DRS_DeleteProfileSetting": 0xE4A26362,
     "NvAPI_DRS_EnumAvailableSettingIds": 0xF020614A,
     "NvAPI_DRS_GetSettingNameFromId": 0xD61CBE6E,
+    "NvAPI_DRS_FindApplicationByName": 0xEEE566B2,
+    "NvAPI_DRS_FindProfileByName": 0x7E4A9A0B,
+    "NvAPI_DRS_GetProfileInfo": 0x61CD6FD6,
 }
+
+
+def _unicode(text: str) -> ctypes.Array:
+    """A string in the shape the driver takes: 2048 UTF-16 units, zero-filled."""
+    buffer = (ctypes.c_uint16 * NVAPI_UNICODE_STRING_MAX)()
+    for index, char in enumerate(str(text)[:NVAPI_UNICODE_STRING_MAX - 1]):
+        buffer[index] = ord(char)
+    return buffer
+
+
+def _text(buffer) -> str:
+    """Read one of those back out again."""
+    out: list[str] = []
+    for unit in buffer:
+        if not unit:
+            break
+        out.append(chr(unit))
+    return "".join(out)
+
+
+class NVDRS_PROFILE(ctypes.Structure):
+    """NVDRS_PROFILE_V1: a profile's name, and how much it holds."""
+
+    _pack_ = 4
+    _fields_ = [("version", wintypes.DWORD),
+                # A UTF-16 buffer, not ``c_wchar * n``: ctypes hands that shape
+                # back as a Python str, and these strings are read after the
+                # driver has written them, so the bytes have to stay addressable.
+                ("profileName", ctypes.c_uint16 * NVAPI_UNICODE_STRING_MAX),
+                ("gpuSupport", wintypes.DWORD),
+                ("isPredefined", wintypes.DWORD),
+                ("numOfApps", wintypes.DWORD),
+                ("numOfSettings", wintypes.DWORD)]
+
+
+class NVDRS_APPLICATION(ctypes.Structure):
+    """NVDRS_APPLICATION_V4: the executable a profile is matched by."""
+
+    _pack_ = 4
+    _fields_ = [("version", wintypes.DWORD),
+                ("isPredefined", wintypes.DWORD),
+                ("appName", ctypes.c_uint16 * NVAPI_UNICODE_STRING_MAX),
+                ("userFriendlyName", ctypes.c_uint16 * NVAPI_UNICODE_STRING_MAX),
+                ("launcher", ctypes.c_uint16 * NVAPI_UNICODE_STRING_MAX),
+                ("fileInFolder", ctypes.c_uint16 * NVAPI_UNICODE_STRING_MAX),
+                ("flags", wintypes.DWORD),
+                ("commandLine", ctypes.c_uint16 * NVAPI_UNICODE_STRING_MAX)]
+
+
+PROFILE_VERSION = ctypes.sizeof(NVDRS_PROFILE) | (1 << 16)
+APPLICATION_VERSION = ctypes.sizeof(NVDRS_APPLICATION) | (4 << 16)
 
 
 def _function(lib, name: str, restype, argtypes):
@@ -221,6 +290,99 @@ def _pick_limiter(names: dict[int, str]) -> tuple[int, str] | None:
             setting_id = by_lower[wanted]
             return setting_id, names[setting_id]
     return None
+
+
+def process_image_path(name: str) -> str | None:
+    """The full path of a running process, by its file name.
+
+    The driver matches an application by its full path, and PresentMon reports
+    only the file name, so the path is read from the process table. None when no
+    process has that name, or when Windows will not open it - the driver is then
+    asked with the bare name, which it matches as well.
+    """
+    wanted = str(name or "").strip().lower()
+    if not wanted or os.name != "nt":
+        return None
+    try:
+        kernel32 = ctypes.windll.kernel32
+
+        class ENTRY(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD),
+                        ("cntUsage", wintypes.DWORD),
+                        ("th32ProcessID", wintypes.DWORD),
+                        ("th32DefaultHeapID", ctypes.c_void_p),
+                        ("th32ModuleID", wintypes.DWORD),
+                        ("cntThreads", wintypes.DWORD),
+                        ("th32ParentProcessID", wintypes.DWORD),
+                        ("pcPriClassBase", ctypes.c_long),
+                        ("dwFlags", wintypes.DWORD),
+                        ("szExeFile", wintypes.WCHAR * 260)]
+
+        kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD,
+                                                      wintypes.DWORD]
+        kernel32.Process32FirstW.argtypes = [ctypes.c_void_p,
+                                             ctypes.POINTER(ENTRY)]
+        kernel32.Process32NextW.argtypes = [ctypes.c_void_p,
+                                            ctypes.POINTER(ENTRY)]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                         wintypes.DWORD]
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            ctypes.c_void_p, wintypes.DWORD, wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD)]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+            return None
+        try:
+            entry = ENTRY()
+            entry.dwSize = ctypes.sizeof(ENTRY)
+            more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+            while more:
+                if str(entry.szExeFile).lower() == wanted:
+                    # 0x1000 is PROCESS_QUERY_LIMITED_INFORMATION: enough for
+                    # the path, and it is not refused for a process of the
+                    # player's that runs at a higher level than this one.
+                    handle = kernel32.OpenProcess(0x1000, False,
+                                                  entry.th32ProcessID)
+                    if handle:
+                        try:
+                            size = wintypes.DWORD(1024)
+                            buffer = ctypes.create_unicode_buffer(1024)
+                            if kernel32.QueryFullProcessImageNameW(
+                                    handle, 0, buffer, ctypes.byref(size)):
+                                return buffer.value or None
+                        finally:
+                            kernel32.CloseHandle(handle)
+                more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(snapshot))
+    except Exception:  # noqa: BLE001 - a name alone is still worth asking with
+        return None
+    return None
+
+
+def _save_record(record: dict | None) -> None:
+    """Remember (or forget) the game profile this app moved a limit into."""
+    try:
+        if record is None:
+            GAME_RECORD.unlink(missing_ok=True)
+        else:
+            GAME_RECORD.parent.mkdir(parents=True, exist_ok=True)
+            GAME_RECORD.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _load_record() -> dict | None:
+    """The profile a previous run moved a limit into, if it left one behind."""
+    try:
+        data = json.loads(GAME_RECORD.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _get_value(api, session, profile,
@@ -382,6 +544,19 @@ class _Nvapi:
         self.setting_name = self._bind("NvAPI_DRS_GetSettingNameFromId",
                                        ctypes.c_int,
                                        [wintypes.DWORD, ctypes.c_wchar_p])
+        self.find_application = self._bind(
+            "NvAPI_DRS_FindApplicationByName", ctypes.c_int,
+            [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint16),
+             ctypes.POINTER(ctypes.c_void_p),
+             ctypes.POINTER(NVDRS_APPLICATION)])
+        self.find_profile = self._bind(
+            "NvAPI_DRS_FindProfileByName", ctypes.c_int,
+            [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint16),
+             ctypes.POINTER(ctypes.c_void_p)])
+        self.profile_info = self._bind(
+            "NvAPI_DRS_GetProfileInfo", ctypes.c_int,
+            [ctypes.c_void_p, ctypes.c_void_p,
+             ctypes.POINTER(NVDRS_PROFILE)])
 
     def _bind(self, name: str, restype, argtypes):
         """One call, by id through the query interface, by name only if it must.
@@ -430,6 +605,12 @@ class NvidiaCap:
                self._api.base_profile(self._session, ctypes.byref(self._profile)))
         self._gpu = self._physical_gpu()
         self._limiter = self._find_limiter()
+        # The game's own profile, once one is followed. Until then the base
+        # profile above is the one that applies to everything.
+        self._game = None
+        self._game_title = ""
+        self._game_path = ""
+        self._game_before: int | None = None
         self._nvml = _Nvml()
         # Every NVIDIA GPU this binding can drive is a discrete card; the flag
         # exists so both backends answer ``discrete`` and the choice between
@@ -487,7 +668,8 @@ class NvidiaCap:
         picked = _pick_limiter(names)
         if picked is not None:
             setting_id, name = picked
-            return _Setting(setting_id, name, self._read(setting_id))
+            return _Setting(setting_id, name,
+                            self._read(self._profile, setting_id))
         similar = sorted({name for name in names.values()
                           if "limit" in name.lower() or "fps" in name.lower()})
         raise NvapiError(
@@ -495,38 +677,196 @@ class NvidiaCap:
             f"{', '.join(LIMITER_NAMES)}; {len(names)} setting(s) enumerated, "
             f"limiter-like names: {', '.join(similar) or 'none'})")
 
-    def _read(self, setting_id: int) -> int | None:
-        """The value in this profile, or None when the profile has no such setting.
+    # -- which profile is being steered ------------------------------------
+    @property
+    def _active(self) -> ctypes.c_void_p:
+        """The profile the limiter is written to: the game's, or the base one."""
+        return self._game if self._game else self._profile
 
-        Every other status is raised: a read that failed is not the same as a
-        setting that is not there, and ``restore`` deletes what it believes was
-        never there - on a transient error that would be this app removing the
-        user's Max Frame Rate.
+    def _profile_name(self, profile) -> str:
+        """The driver's own name for a profile handle; "" when it will not say."""
+        info = NVDRS_PROFILE()
+        info.version = PROFILE_VERSION
+        code = self._api.profile_info(self._session, profile, ctypes.byref(info))
+        if code != NVAPI_OK:
+            return ""
+        return _text(info.profileName).strip()
+
+    def _profile_by_path(self, path: str) -> tuple[object, str]:
+        """(handle, name) of the profile the driver applies to this executable.
+
+        FindApplicationByName is the driver's own answer to "which profile does
+        this exe get" - the same one NVIDIA Control Panel shows for the game.
+        ``None`` when no profile maps it, which is also the answer from a driver
+        that does not implement the call: the base profile then applies, and it
+        is still steered exactly as before.
         """
-        value, code = _get_value(self._api, self._session, self._profile,
-                                 setting_id)
+        if not path:
+            return None, ""
+        profile = ctypes.c_void_p()
+        app = NVDRS_APPLICATION()
+        app.version = APPLICATION_VERSION
+        try:
+            code = self._api.find_application(
+                self._session, _unicode(path), ctypes.byref(profile),
+                ctypes.byref(app))
+        except Exception:  # noqa: BLE001 - no per-app answer is survivable
+            return None, ""
+        if code != NVAPI_OK or not profile.value:
+            return None, ""
+        return (profile, self._profile_name(profile)
+                or _text(app.userFriendlyName).strip()
+                or _text(app.appName).strip()
+                or str(path))
+
+    def _read(self, profile, setting_id: int) -> int | None:
+        """The value in that profile, or None when it carries no such setting.
+
+        Every status but "not there" is raised: a read that failed is not the
+        same as a setting that is absent, and ``restore`` deletes what it
+        believes was never there - on a transient error that would be this app
+        removing the player's own Max Frame Rate.
+        """
+        value, code = _get_value(self._api, self._session, profile, setting_id)
         if code == NVAPI_SETTING_NOT_FOUND:
             return None
         _check(f"NvAPI_DRS_GetSetting(0x{setting_id:08X})", code)
         return value
 
-    def _write(self, value: int) -> None:
+    def _write(self, profile, value: int) -> None:
         """Write the limiter and prove the driver kept it."""
         setting = _setting_struct(self._limiter.setting_id, value)
         _check("NvAPI_DRS_SetSetting",
-               self._api.set_setting(self._session, self._profile,
+               self._api.set_setting(self._session, profile,
                                      ctypes.byref(setting)))
         _check("NvAPI_DRS_SaveSettings", self._api.save_settings(self._session))
-        actual = self._read(self._limiter.setting_id)
+        actual = self._read(profile, self._limiter.setting_id)
         if actual is not None and int(actual) != int(value):
             raise NvapiError(
                 f"the driver took the write but reads back {actual} instead of "
                 f"{value} for '{self._limiter.name}' (id 0x"
                 f"{self._limiter.setting_id:08X})")
 
+    def _delete(self, profile) -> None:
+        """Remove the setting from that profile, and prove it is gone."""
+        _check("NvAPI_DRS_DeleteProfileSetting",
+               self._api.delete_setting(self._session, profile,
+                                        self._limiter.setting_id))
+        _check("NvAPI_DRS_SaveSettings", self._api.save_settings(self._session))
+        left = self._read(profile, self._limiter.setting_id)
+        if left is not None:
+            raise NvapiError(
+                f"the limiter was deleted but still reads back {left} for "
+                f"'{self._limiter.name}' (id 0x{self._limiter.setting_id:08X})")
+
+    # -- the game's own profile --------------------------------------------
+    def set_game(self, process: str | None, cap: int | None = None) -> str:
+        """Steer the profile the driver applies to this game.
+
+        A game with its own profile in the driver is not governed by the base
+        profile, so a limit written there is saved, read back clean, and never
+        applied: 2026-12-11, SCUM ran 115 FPS against a limit of 84 for a whole
+        session and the loop could only report that the limit was not in force.
+
+        The game's own profile is found by the driver's answer for the game's
+        path, the limit is moved into it, and what the profile held before is
+        written to disk so a restore can put it back. A game with no profile of
+        its own keeps the base profile, which is what applies to it.
+
+        Returns one sentence for the window, or "" when there is nothing to say.
+        """
+        self._leave_game()
+        name = str(process or "").strip()
+        if not name:
+            return ""
+        path = process_image_path(name) or name
+        profile, title = self._profile_by_path(path)
+        if profile is None and path != name:
+            profile, title = self._profile_by_path(name)
+        if profile is None:
+            # No profile means the base one is what applies to this game, so
+            # that is where the number goes - unchanged behaviour for it.
+            if cap is not None:
+                self._write(self._profile, int(cap))
+            return (f"{name} has no profile of its own in the NVIDIA driver: "
+                    "the frame limit is written to the base profile")
+        before = self._read(profile, self._limiter.setting_id)
+        self._game = profile
+        self._game_title = title
+        self._game_path = path
+        self._game_before = before
+        _save_record({"profile": title, "path": path,
+                      "filename": name, "value": before})
+        # The base profile governs everything else, so it goes back to what it
+        # held before this run: a ceiling written there would cap every other
+        # application at a number meant for this one game.
+        self._base_as_found()
+        if cap is not None:
+            self._write(profile, int(cap))
+        return (f"{name} has its own profile in the NVIDIA driver "
+                f"('{title}'): the frame limit is written there, where the "
+                "game reads it")
+
+    def _base_as_found(self) -> None:
+        """Put the base profile back to the value it had when this opened."""
+        wanted = self._limiter.value
+        current = self._read(self._profile, self._limiter.setting_id)
+        if wanted is None:
+            if current is not None:
+                self._delete(self._profile)
+        elif current != wanted:
+            self._write(self._profile, int(wanted))
+
+    def _leave_game(self) -> None:
+        """Hand the game's own profile back, then steer the base one again.
+
+        Called when the loop changes which game it follows: the old title's
+        profile is owed its own setting back at once, because that game may run
+        again in a minute and a limit left in it would be this app's, not the
+        player's.
+        """
+        record: dict | None
+        if self._game:
+            record = {"profile": self._game_title, "path": self._game_path,
+                      "value": self._game_before}
+            self._game = None
+        else:
+            record = None
+        if record is not None:
+            try:
+                self._restore_record(record)
+            except Exception:  # noqa: BLE001 - the next restore tries again
+                return
+            _save_record(None)
+
+    def _restore_record(self, record: dict) -> None:
+        """Put one recorded game profile back the way it was found."""
+        profile = None
+        title = str(record.get("profile") or "")
+        if title:
+            found = ctypes.c_void_p()
+            try:
+                code = self._api.find_profile(self._session, _unicode(title),
+                                             ctypes.byref(found))
+            except Exception:  # noqa: BLE001 - the path below is the fallback
+                code = NVAPI_OK + 1
+            if code == NVAPI_OK and found.value:
+                profile = found
+        if profile is None:
+            path = str(record.get("path") or record.get("filename") or "")
+            profile = self._profile_by_path(path)[0]
+        if profile is None:
+            # The profile is gone, so nothing of this app's can be left in it.
+            return
+        value = record.get("value")
+        if value is None:
+            self._delete(profile)
+        else:
+            self._write(profile, int(value))
+
     # -- the ChillCap surface ---------------------------------------------
     def state(self) -> ChillState:
-        value = self._read(self._limiter.setting_id) or 0
+        value = self._read(self._active, self._limiter.setting_id) or 0
         fps = int(value)
         return ChillState(enabled=fps > 0, min_fps=fps, max_fps=fps)
 
@@ -534,7 +874,7 @@ class NvidiaCap:
         target = max(self.min_limit, min(self.max_limit, int(target)))
         if self.state().max_fps == target and self.state().enabled:
             return target
-        self._write(target)
+        self._write(self._active, target)
         return target
 
     def _restore_target(self, state: ChillState) -> int | None:
@@ -554,25 +894,29 @@ class NvidiaCap:
         """
         return int(state.max_fps) if state.enabled else None
 
-    def _delete(self) -> None:
-        """Remove the setting from the profile, and prove it is gone."""
-        _check("NvAPI_DRS_DeleteProfileSetting",
-               self._api.delete_setting(self._session, self._profile,
-                                        self._limiter.setting_id))
-        _check("NvAPI_DRS_SaveSettings", self._api.save_settings(self._session))
-        left = self._read(self._limiter.setting_id)
-        if left is not None:
-            raise NvapiError(
-                f"the limiter was deleted but still reads back {left} for "
-                f"'{self._limiter.name}' (id 0x{self._limiter.setting_id:08X})")
-
     def restore(self, state: ChillState) -> None:
-        """Put back what the profile had: a value, or no setting at all."""
+        """Put back what the profiles had: the game's, then the base one.
+
+        The game's profile is the one this run wrote last, and the base profile
+        is the one the snapshot describes. Both are put back, so a stop leaves
+        no limit anywhere - including a game profile a crashed earlier run never
+        handed back, which is what the record on disk is for.
+        """
+        record = None
+        if self._game:
+            record = {"profile": self._game_title, "path": self._game_path,
+                      "value": self._game_before}
+            self._game = None
+        else:
+            record = _load_record()
+        if record is not None:
+            self._restore_record(record)
+            _save_record(None)
         target = self._restore_target(state)
         if target is None:
-            self._delete()
-            return
-        self._write(target)
+            self._delete(self._profile)
+        else:
+            self._write(self._profile, int(target))
 
     def restore_verified(self, state: ChillState) -> None:
         """Restore and prove the driver took it, or raise.
@@ -584,7 +928,7 @@ class NvidiaCap:
         """
         self.restore(state)
         target = self._restore_target(state)
-        actual = self._read(self._limiter.setting_id)
+        actual = self._read(self._profile, self._limiter.setting_id)
         if actual != target:
             raise NvapiError(
                 "the driver did not take the restore: wanted "
@@ -600,16 +944,23 @@ class NvidiaCap:
         is deleted rather than left as a 0 in the user's driver settings. With
         no record at all, a setting that is already absent is left alone and
         anything else is turned off.
+
+        A game profile this app moved a limit into is settled first, from its
+        own record: that limit is this app's, whatever the base profile says.
         """
-        if self._read(self._limiter.setting_id) is None:
+        record = _load_record()
+        if record is not None:
+            self._restore_record(record)
+            _save_record(None)
+        if self._read(self._profile, self._limiter.setting_id) is None:
             return                        # already nothing there
         snapshot = load_snapshot()
         had_cap = (snapshot.enabled if snapshot is not None
                    else self._limiter.value is not None)
         if had_cap:
-            self._write(0)                # the profile's own limiter: NVIDIA's off
+            self._write(self._profile, 0)  # the profile's own limiter: NVIDIA's off
         else:
-            self._delete()
+            self._delete(self._profile)
 
     # -- telemetry ---------------------------------------------------------
     def read_usage(self) -> float | None:

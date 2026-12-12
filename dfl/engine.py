@@ -999,6 +999,13 @@ class FrameLoop:
         self.start_notes.extend(self._start_notes())
         self.exe = exe
         self.process_name = process
+        # A driver with per-game profiles applies the game's own, not the base
+        # one this run has written to until now, so the limiter is asked to
+        # steer that profile before anything else touches the number.
+        followed = self._follow_profile(process)
+        if followed:
+            self.start_notes.append(followed)
+            self.applied = self._apply(self.applied or self.controller.cap)
         self.power = PowerReference()
         self.power.observe(self.cap.read_power())
         self._previous = None
@@ -1151,13 +1158,35 @@ class FrameLoop:
         self._foreground_cap = None
         released = self.display_cap or self.controller.cfg.display_cap()
         target = released or self.applied or self.controller.cfg.max_cap
+        # The new title has its own profile in the driver, exactly as the first
+        # one did: the limiter moves there before the cap is written, so the
+        # number lands in the profile this game reads.
+        followed = self._follow_profile(name)
         self.controller.note_external_cap(target)
         self.applied = self._apply(target)
         self._reseed_pending = True
         if self.on_retarget is not None:
             self.on_retarget(name)
         return (f"now following {name} (no frames came from {old}); "
-                f"frame limit -> {self.applied} until it is measured")
+                f"frame limit -> {self.applied} until it is measured"
+                + (f"; {followed}" if followed else ""))
+
+    def _follow_profile(self, name: str) -> str:
+        """Ask the limiter to steer this game's own driver profile.
+
+        Only a backend with per-game profiles has anything to say here - the
+        Radeon one is a single setting for the machine - so it is asked for the
+        method rather than assumed to have it. A backend that cannot find the
+        profile keeps the one it has, and its own sentence is what the window
+        shows; the loop never fails over it.
+        """
+        setter = getattr(self.cap, "set_game", None)
+        if not callable(setter) or not name:
+            return ""
+        try:
+            return setter(name) or ""
+        except Exception:  # noqa: BLE001 - the base profile still holds a cap
+            return ""
 
     # -- foreground -------------------------------------------------------
     def _background_cap(self, applied: int) -> tuple[int, str]:
@@ -2350,9 +2379,11 @@ class FrameLoop:
                     # is really in force.
                     note = note or f"frame limit {self.applied} is not in force: not stepping"
                 elif not fired:
-                    new_cap = self.controller.update(None, render, busy=busy,
-                                                     hitches=stats.hitches, stalls=stats.stalls,
-                                                     spread=spread, vsync=vsync)
+                    new_cap = self.controller.update(
+                        None, render, busy=busy,
+                        hitches=stats.hitches, stalls=stats.stalls,
+                        spread=spread, vsync=vsync,
+                        held=getattr(stats, "present_share", None))
                     # A step down is only a step when the cap is under the rate
                     # the game reaches; above it the walk changes nothing and
                     # the number is landed on the rate instead (see _land_below).
@@ -2386,6 +2417,11 @@ class FrameLoop:
                         if (pred is not None and busy is not None
                                 and pred >= self.controller.cfg.high_usage > busy):
                             note += f" (busy {busy:.0f}, trend {pred:.0f})"
+                    elif self.controller.limit_hold:
+                        # The frames were held in Present() by the limit itself,
+                        # so the busy figure is that hold and not the card.
+                        note = (f"frame limit {self.applied} is holding the "
+                                "frames: not stepping")
                     elif stats.stalls or stats.hitches:
                         note = "held through a stutter"
                 else:

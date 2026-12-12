@@ -85,6 +85,31 @@ slow = AdaptiveController(AdaptiveConfig(), 60, now=0.0)
 moved = slow.update(94.0, 60.0, now=5.0, busy=94.0)
 check("at a 60 cap it is still two", moved == 58, moved)
 
+# -- a limit that holds every frame is not a full card -----------------------
+# 2026-12-12, PoE2: the limit held every frame inside Present(), the GPU busy
+# figure read 100% at every cap, and the loop cut 106 -> 30 in forty seconds
+# while the card drew 150 W of the 463 it drew unpinned.
+held_cfg = AdaptiveConfig(display_hz=144.0)
+held_cfg.max_cap = 138
+ctl = AdaptiveController(held_cfg, 106, now=0.0)
+moved = None
+for step in range(1, 21):
+    moved = ctl.update(100.0, 106.0, now=float(step) * 4.0, busy=100.0, held=1.0)
+check("a window the limit holds leaves the cap where it is",
+      moved is None and ctl.cap == 106, f"{moved} {ctl.cap}")
+check("...and the hold is reported", ctl.limit_hold is True, ctl.limit_hold)
+
+# The same busy with the frames presented freely is the card itself.
+free_ctl = AdaptiveController(AdaptiveConfig(display_hz=144.0), 106, now=0.0)
+moved = None
+for step in range(1, 11):
+    moved = free_ctl.update(100.0, 103.0, now=float(step) * 4.0, busy=100.0,
+                            held=0.05)
+check("a freely presented pinned window still steps down",
+      moved is not None and moved < 106, f"{moved} {free_ctl.cap}")
+check("...and no hold is reported", free_ctl.limit_hold is False,
+      free_ctl.limit_hold)
+
 # -- 3. the card far faster than the panel -----------------------------------
 cfg = AdaptiveConfig(display_hz=144.0)
 cfg.max_cap = 138

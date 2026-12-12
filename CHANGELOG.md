@@ -3,6 +3,32 @@
 Every version, newest first. The notes on each GitHub release are an excerpt of
 this file.
 
+Each version is grouped **New**, **Improved**, **Under the hood**, in that order,
+with a bullet of one or two sentences each. Write what the player gets, not how
+it was measured: no frame rates, no watt figures, no game or machine names.
+
+## 0.4.4
+
+### New
+
+- **NVIDIA support (experimental).** The frame limit now reaches NVIDIA cards.
+  DFL writes it on the game's own settings page, and your own settings come back
+  when you stop.
+
+### Improved
+
+- **More fps in heavy scenes.** The limit no longer steps down while it is doing
+  its job. This had left some games stuck at a low rate for the rest of a run.
+- **The limit recovers after a graphics reload.** After a settings change or a
+  new area, the limit climbs back instead of staying at 60.
+- **A stale limit is dropped at start.** If your card holds a low limit from an
+  earlier run, DFL lets it go and starts from the screen's ceiling.
+
+### Under the hood
+
+- Updated AMD's frame-limit library to the current version.
+- The portable exe shows its version number in Windows.
+
 ## 0.4.1
 
 - **The frame limit no longer stays too low after a raise.** Sometimes DFL raised

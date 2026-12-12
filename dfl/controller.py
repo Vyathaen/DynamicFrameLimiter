@@ -385,6 +385,27 @@ def opening_cap(cfg: AdaptiveConfig, measured: float | None = None,
     return int(top)
 
 
+# How long a ceiling hint holds before the loop is allowed to try past it, and
+# the longest that wait may grow. A hint is a measurement of one scene, not of
+# the game: the scene can lighten in a moment, and a hint with no way out held
+# a PoE2 session at 60 with the card 40 points idle (2026-12-11: a graphics
+# setting change collapsed the rate, the tripwire cut 71 -> 60, one raise was
+# judged on the window that straddled the reload, and the rest of the run sat at
+# 60). The wait doubles with each raise that buys nothing, so a title that really
+# cannot beat its own lock is asked rarely and a scene that has lightened is not
+# held down.
+CEILING_HINT_WAIT_S = 12.0
+CEILING_HINT_MAX_S = 240.0
+
+#: The share of a window's frames the application spent inside Present() above
+#: which a frame limit is what holds them, and the GPU busy figure is that wait
+#: rather than work: a limiter holds each frame in the call, and a game
+#: presenting freely spends a few hundredths of a millisecond there. PoE2 read
+#: 1.00 in every window from the one the limit took hold in, down to 30 FPS, and
+#: the busy figure stayed at 100% all the way (2026-12-12).
+HELD_PRESENT_SHARE = 0.9
+
+
 class AdaptiveController:
     def __init__(self, cfg: AdaptiveConfig, start_cap: int,
                  now: float | None = None) -> None:
@@ -406,6 +427,14 @@ class AdaptiveController:
         # was not limited by the cap and the cap goes back where it was.
         self._probe: tuple[int, int] | None = None
         self._ceiling_hint: int | None = None
+        # When the hint was set, and how long it is allowed to stand: the hint
+        # must not outlive the scene it was measured on.
+        self._ceiling_hint_at: float | None = None
+        self._ceiling_hint_wait = CEILING_HINT_WAIT_S
+        # The rate the last raise really reached. It outlives the hint so that
+        # the same answer (a scene that still stops there) lengthens the wait
+        # instead of starting the count again every time the hint expires.
+        self._ceiling_hint_rate: int | None = None
         # Estimate of the frame rate this card would reach here with the cap out
         # of the way: the measured figure and its smoothed twin. They survive
         # cap changes, which is what makes them a prediction rather than a
@@ -424,6 +453,10 @@ class AdaptiveController:
         # Whether the card can deliver more than the panel shows, so the band
         # cannot be reached however the cap is set. Read from the last window.
         self.panel_bound = False
+        # Whether the last window's frames were held inside Present() by a frame
+        # limit: the GPU busy figure then counts that wait as work, so it says
+        # nothing about the card. Read from the last window.
+        self.limit_hold = False
         # Whether vsync is holding a whole-rate screen, so the ceiling stands
         # as it is and the loop has nothing to add.
         self.vsync_hold = False
@@ -596,17 +629,26 @@ class AdaptiveController:
         stalls: int = 0,
         spread: float | None = None,
         vsync: bool | None = None,
+        held: float | None = None,
     ) -> int | None:
         """Return a new cap to apply, or None to leave the driver alone.
 
         ``busy`` is per-frame GPU busy as a percentage of frame time; when it is
         available it is the better saturation signal. ``hitches`` and ``stalls``
-        come from the same frame stream and mark a window as unusable. ``vsync``
+        come from the same frame stream and mark a window as unusable.         ``vsync``
         is this window's SyncInterval reading, and it decides what a slow
-        screen's ceiling means (see ``AdaptiveConfig.display_cap``).
+        screen's ceiling means (see ``AdaptiveConfig.display_cap``). ``held``
+        is the share of the window's frames the game was held inside Present()
+        for, which says whether a limit is what set their interval.
         """
         now = time.monotonic() if now is None else now
         cfg = self.cfg
+        self.limit_hold = False
+        if (self._ceiling_hint is not None and self._ceiling_hint_at is not None
+                and now - self._ceiling_hint_at >= self._ceiling_hint_wait):
+            # The scene may have lightened since; the raise path tries again.
+            self._ceiling_hint = None
+            self._ceiling_hint_at = None
         if vsync is not None and vsync != cfg.vsync:
             # A whole-rate screen's ceiling depends on this reading, so it is
             # taken before anything is clamped against that ceiling, and the cap
@@ -643,6 +685,20 @@ class AdaptiveController:
         # A raise needs busy clear of the band, not merely at its edge.
         seek_usage = low_edge - cfg.hold_margin
 
+        # A frame limit holds each frame inside Present(), and the time spent
+        # waiting there lands in the frame's own GPU time: PoE2 read 100% busy in
+        # every window from the one the limit took hold in, so the walk cut
+        # 106 -> 30 in forty seconds while the card drew 150 W of the 463 it drew
+        # unpinned (2026-12-12). A wait is not work, so a window the limit holds
+        # says nothing about the card, and the cap stays where it is.
+        self.limit_hold = bool(held is not None and held >= HELD_PRESENT_SHARE
+                               and saturation >= high_edge)
+        if self.limit_hold:
+            self._since = now
+            self._light = 0
+            self._under = 0
+            return None
+
         if self._probe is not None:
             from_cap, raised_to = self._probe
             self._probe = None
@@ -656,15 +712,33 @@ class AdaptiveController:
                                          float(raised_to) * 0.95)
             if self.cap == raised_to and not bought:
                 if measured_fps >= from_cap * 0.95:
-                    # The raise bought nothing: the ceiling is at from_cap.
+                    # The raise bought frames up to the rate it delivered, and
+                    # nothing past that: the ceiling is there, not at from_cap.
+                    # Reading it as from_cap is what pinned PoE2 at 60 while the
+                    # raise had already delivered 67 (2026-12-11).
+                    delivered = max(int(from_cap),
+                                    min(int(raised_to), int(measured_fps)))
+                    if (self._ceiling_hint_rate is not None
+                            and delivered <= self._ceiling_hint_rate + 1):
+                        # The same answer as last time: this scene really does
+                        # stop there, so ask less often.
+                        self._ceiling_hint_wait = min(
+                            CEILING_HINT_MAX_S, self._ceiling_hint_wait * 2.0)
+                    else:
+                        self._ceiling_hint_wait = CEILING_HINT_WAIT_S
+                    self._ceiling_hint_rate = delivered
                     self.cap = self._clamp(from_cap)
-                    self._ceiling_hint = self.cap
+                    self._ceiling_hint = delivered
+                    self._ceiling_hint_at = now
                     self._since = now
                     return self.cap
         # The hint only lasts while the game still cannot beat it.
         if (self._ceiling_hint is not None
                 and measured_fps > self._ceiling_hint * 1.02):
             self._ceiling_hint = None
+            self._ceiling_hint_at = None
+            self._ceiling_hint_rate = None
+            self._ceiling_hint_wait = CEILING_HINT_WAIT_S
 
         self._hist.append((now, float(saturation), float(measured_fps)))
         del self._hist[:-cfg.trend_samples]

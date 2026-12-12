@@ -471,6 +471,44 @@ check("...and one that delivered none goes back, with the hint",
       fell.cap == 60 and fell._ceiling_hint == 60,
       f"cap={fell.cap} hint={fell._ceiling_hint}")
 
+# -- a ceiling hint does not outlive the scene it was measured on ------------
+# 2026-12-11, PoE2: a graphics setting change reloaded the renderer, the rate
+# collapsed, the tripwire cut 71 -> 60, and the raise that followed was judged
+# on the window that straddled the reload. The hint was set at the old cap (60)
+# and could only clear at 61.2 FPS, which a cap of 60 never allows: the rest of
+# the run sat at 60 with the card 40 points idle.
+climbed = settled(60, 74, 67.1)
+check("a failed raise keeps what it did deliver as the ceiling",
+      climbed.cap == 60 and climbed._ceiling_hint == 67,
+      f"cap={climbed.cap} hint={climbed._ceiling_hint}")
+
+seen: list[tuple[float, int]] = []
+for second in range(2, 45):
+    # A scene the card could run at 100 FPS, held at the cap instead.
+    moved = climbed.update(None, min(99.0, float(climbed.cap)),
+                            now=float(second), busy=min(93.0, float(climbed.cap)),
+                            spread=0.4)
+    if moved is not None:
+        seen.append((float(second), moved))
+check("a lighter scene is not held at 60 by the old hint",
+      climbed.cap > 70, f"cap={climbed.cap} after {len(seen)} moves {seen[:6]}")
+check("...and the loop tries again within a few seconds",
+      bool(seen) and seen[0][0] <= 25.0, str(seen[:6]))
+
+# A game that really cannot beat 60 is still asked rarely, not every window.
+locked = settled(60, 74, 67.1)
+locked._ceiling_hint = 60  # the lock case: the raise delivered nothing
+locked._ceiling_hint_wait = 12.0
+network: list[tuple[float, int]] = []
+for second in range(2, 305):
+    moved = locked.update(None, 60.0, now=float(second), busy=60.6, spread=0.4)
+    if moved is not None:
+        network.append((float(second), moved))
+check("a game locked at 60 is probed rarely, not every window",
+      len(network) <= 10, f"{len(network)} moves in 5 minutes: {network[:8]}")
+check("...and it is not left above its own rate",
+      locked.cap in (60, 61), f"cap={locked.cap}")
+
 print()
 if fails:
     print(f"{len(fails)} check(s) failed: " + ", ".join(fails))
